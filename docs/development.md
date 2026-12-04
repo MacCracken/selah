@@ -15,8 +15,8 @@ process and its rules are in [`CLAUDE.md`](../CLAUDE.md); this guide is the how-
 | Path | What |
 |---|---|
 | `src/` | the library, one module a file; `src/main.cyr` is the build-smoke stub |
-| `dist/selah.cyr`, `dist/selah-mcp.cyr` | the bundles consumers include (`cyrius distlib`); never edited by hand |
-| `tests/*.tcyr` | the ported Rust tests, a suite per module; `parity.tcyr` replays the golden corpus; `selah.tcyr` includes the bundle as a consumer does |
+| `dist/selah.cyr`, `dist/selah-core.cyr`, `dist/selah-mcp.cyr` | the bundles consumers include (`cyrius distlib`); never edited by hand |
+| `tests/*.tcyr` | the ported Rust tests, a suite per module; `parity.tcyr` replays the golden corpus; `selah.tcyr` and `core_bundle.tcyr` include the bundles as a consumer does (`scripts/check_core_bundle.py` compiles the second with only a consumer's leaves) |
 | `tests/mcp/` | the MCP suites, the MCP golden harness and benches; `test.cyml` prepends bote |
 | `tests/*.bcyr`, `tests/mcp/*.bcyr` | benchmarks |
 | `tests/golden/` | the golden corpus, **generated** by `scripts/oracle/` |
@@ -38,7 +38,8 @@ cyrius bench                               # tests/*.bcyr and tests/mcp/*.bcyr
 already prepends bote there, and the feature would define every bote symbol twice.
 
 A build and a test run must be warning-free. The one tolerated warning is `large static data`, the aggregate of the
-dependencies' tables.
+dependencies' tables, printed for any unit that includes sandhi. A consumer's compile of the core bundle
+(`dist/selah-core.cyr`) has no sandhi and must be warning-free; `scripts/check_core_bundle.py` checks it.
 
 ## The checks before a change lands
 
@@ -52,6 +53,7 @@ cyrius audit                               # fmt, lint, docs, test, bench
 python3 -I scripts/surface_parity.py .     # every Rust pub item has a counterpart, or an ADR 0002 row
 python3 -I scripts/rust_test_ledger.py . --check
 python3 -I scripts/check_readme_example.py .
+python3 -I scripts/check_core_bundle.py .  # the core bundle as a consumer compiles it: no sandhi, no warning
 ```
 
 `cyrius audit` also requires a doc comment on every public function (no leading underscore) in `src/` and `tests/`,

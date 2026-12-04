@@ -87,5 +87,12 @@ jobs:
         # The README's code is tests/selah.tcyr's, compiled and run by `cyrius test` above.
         run: python3 -I -B scripts/check_readme_example.py .
 
-      # `cyrius distlib --check` covers both bundles, dist/selah.cyr and the mcp profile's dist/selah-mcp.cyr. The
-      # golden corpus is regenerated locally from rust-old/ (scripts/oracle), so CI has no Rust job.
+      - name: Core bundle compiles without sandhi
+        # dist/selah-core.cyr ([lib.core]) as a consumer compiles it: only its sidecar's leaves and the named deps'
+        # bundles; no network leaf, module or name; warning-free (no `large static data`); tests/core_bundle.tcyr
+        # passing.
+        run: python3 -I -B scripts/check_core_bundle.py .
+
+      # `cyrius distlib --check` covers the three bundles: dist/selah.cyr, the core profile's dist/selah-core.cyr and
+      # the mcp profile's dist/selah-mcp.cyr. The golden corpus is regenerated locally from rust-old/ (scripts/oracle),
+      # so CI has no Rust job.

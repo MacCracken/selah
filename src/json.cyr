@@ -193,6 +193,16 @@ fn _sl_utf8_valid(p, n): i64 {
     return 1;
 }
 
+# The length of the longest prefix of the UTF-8 text p[0..n) that is at most `max` bytes and ends on a character
+# boundary (Rust: `&s[..s.floor_char_boundary(max)]`).
+#must_use
+fn _sl_truncate(p, n, max): i64 {
+    if (n <= max) { return n; }
+    var i = max;
+    while (i > 0 && load8(p + i) >= 128 && load8(p + i) < 192) { i = i - 1; }
+    return i;
+}
+
 # 1 when the integer token d[0..n) (digits, after any sign) is beyond i64: more than 19 digits, or 19 digits above
 # 9223372036854775807 (9223372036854775808 when negative).
 #must_use

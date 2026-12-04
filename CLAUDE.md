@@ -48,11 +48,16 @@ selah/src/
 ├── fsutil.cyr     bounded reads, atomic writes, private permissions
 ├── history.cyr    JSONL history with xflock
 ├── http.cyr       sandhi client wrapper          spawn.cyr     spawn with stdin (clipboard)
-├── capture.cyr    CaptureClient, clipboard, session detection
+├── capture_local.cyr  save_to_file, session detection, clipboard (no HTTP: in the core bundle too)
+├── capture.cyr    CaptureClient's daimon calls (over http.cyr)
 ├── daimon.cyr     DaimonClient, HooshClient (retargeted to the live Cyrius services)
 ├── selah.cyr      facade: annotate_image, redact_image, decode_image_data
 └── mcp.cyr        MCP server via bote ([features] mcp, [lib.mcp] profile)
 ```
+
+Three bundles: `[lib]` (`dist/selah.cyr`, everything but mcp), `[lib.core]` (`dist/selah-core.cyr`, without the
+network clients http, capture and daimon, so without sandhi) and `[lib.mcp]` (`dist/selah-mcp.cyr`, `[lib]` plus mcp).
+A module used by the core bundle never calls into http, capture or daimon.
 
 ## Ecosystem Dependencies
 
@@ -112,6 +117,7 @@ cyrius audit                # fmt, lint, docs (every public fn in src/ and tests
 python3 -I scripts/surface_parity.py .
 python3 -I scripts/rust_test_ledger.py . --check
 python3 -I scripts/check_readme_example.py .
+python3 -I scripts/check_core_bundle.py .     # the core bundle as a consumer compiles it: no sandhi, no warning
 ```
 
 `cyrius test` and `cyrius build` must be **warning-free**. Every float type diagnostic is a bug: integer arithmetic
@@ -120,7 +126,8 @@ as f32 bits), an integer stored into a float slot, a comparison mixing float and
 
 The **one tolerated warning** is `warning: large static data (N bytes)`. It is the aggregate of the dependencies'
 tables (sandhi's TLS stack with any compression tables), printed for any unit that includes sandhi, even an empty
-`main`; itihas prints it too. Every other warning fails the check.
+`main`; itihas prints it too. Every other warning fails the check. The core bundle has no sandhi: a consumer's compile
+of it must be warning-free (`scripts/check_core_bundle.py`).
 
 ### Work Loop (continuous)
 

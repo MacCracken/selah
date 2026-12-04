@@ -1,0 +1,253 @@
+# capture_local.cyr — the capture client's local half (Rust: rust-old/src/capture.rs): save_to_file, the session type
+# and the clipboard. No HTTP, so it is in the core bundle (`[lib.core]`, dist/selah-core.cyr) as well as the full one;
+# capture.cyr holds the daimon client.
+#
+# Port plan M5. What changed, each in ADR 0002: save_to_file writes atomically, 0600, without an fsync (#18).
+
+enum SlSessionType {
+    SL_SESSION_WAYLAND = 0;
+    SL_SESSION_X11 = 1;
+}
+
+# ── save_to_file ─────────────────────────────────────────────────────────────────────
+
+# Writes data[0..n) to the file at `path` (Rust: CaptureClient::save_to_file, a plain write): atomically and 0600
+# here, without an fsync (ADR 0002 #18). Ok(0) or Err(SL_ERR_IO).
+fn SlCaptureClient_save_to_file(data, n, path, detail_out = 0): Result {
+    var t, v = _sl_write_atomic_nosync(path, data, n, detail_out);
+    if (is_err_result(t) == 1) { return Err(v); }
+    _sl_log_kv(SK_DEBUG, "saved capture", "path", path);
+    return Ok(0);
+}
+
+# ── session type ─────────────────────────────────────────────────────────────────────
+
+# 1 when the NUL-terminated `s` equals `lower` ignoring ASCII case (`lower` all lowercase).
+#must_use
+fn _sl_ieq(s, lower): i64 {
+    var n = strlen(s);
+    if (n != strlen(lower)) { return 0; }
+    var i = 0;
+    while (i < n) {
+        var c = load8(s + i);
+        if (c >= 65 && c <= 90) { c = c + 32; }
+        if (c != load8(lower + i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# Rust's session_type_from: Wayland when WAYLAND_DISPLAY is set and non-empty, or XDG_SESSION_TYPE is "wayland" in
+# any ASCII case; X11 otherwise. Either argument may be 0 (unset).
+#must_use
+fn _sl_session_type_from(wayland_display, xdg_session_type): i64 {
+    if (wayland_display != 0 && load8(wayland_display) != 0) { return SL_SESSION_WAYLAND; }
+    if (xdg_session_type != 0 && _sl_ieq(xdg_session_type, "wayland") == 1) { return SL_SESSION_WAYLAND; }
+    return SL_SESSION_X11;
+}
+
+# The display session this process runs under (Rust: detect_session_type).
+#must_use
+fn selah_detect_session_type(): i64 {
+    return _sl_session_type_from(getenv("WAYLAND_DISPLAY"), getenv("XDG_SESSION_TYPE"));
+}
+
+# ── clipboard ────────────────────────────────────────────────────────────────────────
+
+# 1 when data[0..n) starts with sig[0..sn).
+#must_use
+fn _sl_starts(data, n, sig, sn): i64 {
+    if (n < sn) { return 0; }
+    return memeq(data, sig, sn);
+}
+
+# The MIME type of data[0..n) as image 0.25.10's guess_format and ImageFormat::to_mime_type name it, checked in its
+# table's order; "image/png" when nothing matches (Rust's fallback).
+#must_use
+fn _sl_guess_mime(data, n): i64 {
+    if (_sl_starts(data, n, "\x89PNG\r\n\x1a\n", 8) == 1) { return "image/png"; }
+    if (n >= 3 && load8(data) == 255 && load8(data + 1) == 216 && load8(data + 2) == 255) { return "image/jpeg"; }
+    if (_sl_starts(data, n, "GIF89a", 6) == 1 || _sl_starts(data, n, "GIF87a", 6) == 1) { return "image/gif"; }
+    if (n >= 12 && memeq(data, "RIFF", 4) == 1 && memeq(data + 8, "WEBP", 4) == 1) { return "image/webp"; }
+    if (_sl_starts(data, n, "MM", 2) == 1 && n >= 4 && load8(data + 2) == 0 && load8(data + 3) == 42) {
+        return "image/tiff";
+    }
+    if (_sl_starts(data, n, "II*", 3) == 1 && n >= 4 && load8(data + 3) == 0) { return "image/tiff"; }
+    if (_sl_starts(data, n, "DDS ", 4) == 1) { return "image/vnd-ms.dds"; }
+    if (_sl_starts(data, n, "BM", 2) == 1) { return "image/bmp"; }
+    if (n >= 4 && load8(data) == 0 && load8(data + 1) == 0 && load8(data + 2) == 1 && load8(data + 3) == 0) {
+        return "image/x-icon";
+    }
+    if (_sl_starts(data, n, "#?RADIANCE", 10) == 1) { return "image/vnd.radiance"; }
+    if (n >= 12 && load8(data) == 0 && load8(data + 1) == 0 && memeq(data + 4, "ftypavif", 8) == 1) {
+        return "image/avif";
+    }
+    if (n >= 4 && load8(data) == 118 && load8(data + 1) == 47 && load8(data + 2) == 49 && load8(data + 3) == 1) {
+        return "image/x-exr";
+    }
+    if (_sl_starts(data, n, "qoif", 4) == 1) { return "image/x-qoi"; }
+    if (n >= 2 && load8(data) == 80 && load8(data + 1) >= 49 && load8(data + 1) <= 55) {
+        return "image/x-portable-anymap";
+    }
+    if (_sl_starts(data, n, "farbfeld", 8) == 1) { return "application/octet-stream"; }
+    return "image/png";
+}
+
+# The Linux name of signal n (x86_64 and aarch64 number them alike), or 0.
+#must_use
+fn _sl_signal_name(n): i64 {
+    match n {
+        1 => { return "SIGHUP"; }
+        2 => { return "SIGINT"; }
+        3 => { return "SIGQUIT"; }
+        4 => { return "SIGILL"; }
+        5 => { return "SIGTRAP"; }
+        6 => { return "SIGABRT"; }
+        7 => { return "SIGBUS"; }
+        8 => { return "SIGFPE"; }
+        9 => { return "SIGKILL"; }
+        10 => { return "SIGUSR1"; }
+        11 => { return "SIGSEGV"; }
+        12 => { return "SIGUSR2"; }
+        13 => { return "SIGPIPE"; }
+        14 => { return "SIGALRM"; }
+        15 => { return "SIGTERM"; }
+        16 => { return "SIGSTKFLT"; }
+        17 => { return "SIGCHLD"; }
+        18 => { return "SIGCONT"; }
+        19 => { return "SIGSTOP"; }
+        20 => { return "SIGTSTP"; }
+        21 => { return "SIGTTIN"; }
+        22 => { return "SIGTTOU"; }
+        23 => { return "SIGURG"; }
+        24 => { return "SIGXCPU"; }
+        25 => { return "SIGXFSZ"; }
+        26 => { return "SIGVTALRM"; }
+        27 => { return "SIGPROF"; }
+        28 => { return "SIGWINCH"; }
+        29 => { return "SIGIO"; }
+        30 => { return "SIGPWR"; }
+        31 => { return "SIGSYS"; }
+        _ => { return 0; }
+    }
+    return 0;
+}
+
+# Appends Rust's Display of a Unix ExitStatus: "exit status: N", or "signal: N (SIGNAME)" with " (core dumped)".
+fn _sl_exit_status_fmt(sb, sp: *SlSpawn): i64 {
+    if (sp.signal == 0) {
+        str_builder_add_cstr(sb, "exit status: ");
+        str_builder_add_int(sb, sp.code);
+        return 0;
+    }
+    str_builder_add_cstr(sb, "signal: ");
+    str_builder_add_int(sb, sp.signal);
+    var name = _sl_signal_name(sp.signal);
+    if (name != 0) {
+        str_builder_add_cstr(sb, " (");
+        str_builder_add_cstr(sb, name);
+        str_builder_putc(sb, 41);
+    }
+    if (sp.core == 1) { str_builder_add_cstr(sb, " (core dumped)"); }
+    return 0;
+}
+
+# p[0..n) with Unicode whitespace trimmed from both ends (Rust: str::trim): (start, length).
+fn _sl_trim_unicode(p, n): (i64, i64) {
+    var s = 0;
+    while (s < n) {
+        var l = _sl_ws_len(p, s, n);
+        if (l == 0) { break; }
+        s = s + l;
+    }
+    var e = n;
+    while (e > s) {
+        var b = _sl_utf8_back(p, s, e);
+        if (_sl_ws_len(p, b, n) != e - b) { break; }
+        e = b;
+    }
+    return (p + s, e - s);
+}
+
+# Err(SL_ERR_CAPTURE_FAILED): "<a><b>".
+fn _sl_capture_fail(detail_out, a, b): Result {
+    if (detail_out == 0) { return Err(SL_ERR_CAPTURE_FAILED); }
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, a);
+    str_builder_add_cstr(sb, b);
+    return _sl_fail(SL_ERR_CAPTURE_FAILED, detail_out, str_builder_build(sb));
+}
+
+# Copies data[0..n) to the system clipboard (Rust: CaptureClient::copy_to_clipboard): `wl-copy --type <mime>` under
+# Wayland, `xclip -selection clipboard -t <mime>` under X11, the MIME type sniffed from the data. Ok(0) or
+# Err(SL_ERR_CAPTURE_FAILED) with Rust's texts.
+fn SlCaptureClient_copy_to_clipboard(data, n, detail_out = 0): Result {
+    var session = selah_detect_session_type();
+    var mime = _sl_guess_mime(data, n);
+    _sl_log_kv(SK_DEBUG, "copying to clipboard", "mime", mime);
+    var argv: i64[7];
+    var tool = 0;
+    if (session == SL_SESSION_WAYLAND) {
+        tool = "wl-copy (is wl-clipboard installed?)";
+        argv[0] = "wl-copy";
+        argv[1] = "--type";
+        argv[2] = mime;
+        argv[3] = 0;
+    } else {
+        tool = "xclip (is xclip installed?)";
+        argv[0] = "xclip";
+        argv[1] = "-selection";
+        argv[2] = "clipboard";
+        argv[3] = "-t";
+        argv[4] = mime;
+        argv[5] = 0;
+    }
+    var fb = str_builder_new();
+    str_builder_add_cstr(fb, "failed to run ");
+    str_builder_add_cstr(fb, tool);
+    str_builder_add_cstr(fb, ": ");
+    var failed_to_run = str_data(str_builder_build(fb));
+    var path = _sl_which(argv[0]);
+    if (path == 0) { return _sl_capture_fail(detail_out, failed_to_run, "No such file or directory (os error 2)"); }
+    var spb: i64[7];
+    var s: *SlSpawn = _sl_as_spawn(&spb);
+    var ok, err = _sl_spawn_feed(str_data(path), &argv, data, n, s);
+    if (ok == 0) {
+        if (s.err != 0) { fl_free(s.err); }
+        var eb = str_builder_new();
+        _sl_errno_text(eb, err);
+        var text = str_data(str_builder_build(eb));
+        if (s.ran == 0) { return _sl_capture_fail(detail_out, failed_to_run, text); }
+        return _sl_capture_fail(detail_out, "clipboard tool failed: ", text);
+    }
+    if (s.code != 0 || s.signal != 0) {
+        if (detail_out != 0) {
+            var sb = str_builder_new();
+            str_builder_add_cstr(sb, "clipboard tool exited with ");
+            _sl_exit_status_fmt(sb, s);
+            str_builder_add_cstr(sb, ": ");
+            # Rust reads stderr with read_to_string, which keeps nothing when the bytes are not UTF-8.
+            if (_sl_utf8_valid(s.err, s.errlen) == 1) {
+                var tp, tn = _sl_trim_unicode(s.err, s.errlen);
+                _sl_sb_bytes(sb, tp, _sl_truncate(tp, tn, 1024));
+            }
+            fl_free(s.err);
+            return _sl_fail(SL_ERR_CAPTURE_FAILED, detail_out, str_builder_build(sb));
+        }
+        fl_free(s.err);
+        return Err(SL_ERR_CAPTURE_FAILED);
+    }
+    fl_free(s.err);
+    if (s.werr != 0) {
+        var wb = str_builder_new();
+        if (s.werr == -1) {
+            str_builder_add_cstr(wb, "the tool exited before reading all of its input");
+        } else {
+            _sl_errno_text(wb, s.werr);
+        }
+        return _sl_capture_fail(detail_out, "failed to write to clipboard tool stdin: ",
+            str_data(str_builder_build(wb)));
+    }
+    _sl_log_kv(SK_INFO, "copied image data to clipboard", "mime", mime);
+    return Ok(0);
+}

@@ -24,11 +24,14 @@ bundled in dependency order, since Cyrius is single-pass: a module comes after e
 | `selah` | the facade: `selah_annotate_image`, `selah_redact_image`, `selah_decode_image_data` |
 | `history` | the JSONL screenshot history |
 | `http`, `spawn` | sandhi with deadlines and Rust's error texts; a spawn that feeds stdin (the clipboard) |
-| `capture`, `daimon` | `SlCaptureClient`, `SlDaimonClient`, `SlHooshClient` |
+| `capture_local` | `SlCaptureClient_save_to_file`, the session type, the clipboard: no HTTP |
+| `capture`, `daimon` | `SlCaptureClient`'s daimon calls, `SlDaimonClient`, `SlHooshClient` |
 | `mcp` | the MCP server on bote; only in the `[lib.mcp]` profile |
 
 `[lib]` bundles everything but `mcp` as `dist/selah.cyr`; `[lib.mcp]` adds it, as `dist/selah-mcp.cyr`, whose consumer
-declares bote.
+declares bote. `[lib.core]` (1.0.2) leaves out the network clients, `http`, `capture` and `daimon`, as
+`dist/selah-core.cyr`. Its sidecar has no sandhi, so a consumer's compile carries no TLS stack: 68,504 B of static data
+against the full bundle's 177 KB, which alone is over the compiler's 128 KiB advisory (`scripts/check_core_bundle.py`).
 
 ## Data flow
 

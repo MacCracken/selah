@@ -85,8 +85,41 @@ modules = [
     "src/history.cyr",
     "src/http.cyr",
     "src/spawn.cyr",
+    "src/capture_local.cyr",
     "src/capture.cyr",
     "src/daimon.cyr",
+]
+
+# The core bundle (1.0.2), dist/selah-core.cyr: the [lib] bundle less the network clients (src/http.cyr,
+# src/capture.cyr's daimon client, src/daimon.cyr), so its sidecar has no sandhi and a consumer compiles no TLS stack.
+# Everything else is in it: annotate, redact, the codecs, PII detection, history, the clipboard. A consumer declares
+# `[deps.selah]` with `modules = ["dist/selah-core.cyr"]`. scripts/check_core_bundle.py compiles it as one does.
+[lib.core]
+modules = [
+    "src/error.cyr",
+    "src/version_str.cyr",
+    "src/log.cyr",
+    "src/scratch.cyr",
+    "src/fmtf.cyr",
+    "src/json.cyr",
+    "src/uuid.cyr",
+    "src/rfc3339.cyr",
+    "src/geometry.cyr",
+    "src/debug_data.cyr",
+    "src/core.cyr",
+    "src/ai_data.cyr",
+    "src/ai.cyr",
+    "src/png_enc.cyr",
+    "src/bmp_enc.cyr",
+    "src/jpeg_enc.cyr",
+    "src/codec.cyr",
+    "src/fsutil.cyr",
+    "src/raster.cyr",
+    "src/annotate.cyr",
+    "src/selah.cyr",
+    "src/history.cyr",
+    "src/spawn.cyr",
+    "src/capture_local.cyr",
 ]
 
 # The MCP server (M6): the [lib] bundle plus src/mcp.cyr, as dist/selah-mcp.cyr. Its consumer declares bote itself
@@ -118,6 +151,7 @@ modules = [
     "src/history.cyr",
     "src/http.cyr",
     "src/spawn.cyr",
+    "src/capture_local.cyr",
     "src/capture.cyr",
     "src/daimon.cyr",
     "src/mcp.cyr",

@@ -7,12 +7,16 @@ In your project's `cyrius.cyml`:
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.0.1"
+tag = "1.0.2"
 modules = ["dist/selah.cyr"]
 ```
 
 `cyrius deps` vendors the bundle into your `lib/`, with what it needs (chitra, ranga and the stdlib modules its
 manifest names). Include nothing by hand: the manifest's modules are prepended to every build.
+
+Without the daimon and hoosh clients (capture over HTTP, OCR), take `dist/selah-core.cyr` instead. It holds everything
+else, including annotation, redaction, the codecs, PII detection, the history and the clipboard. It has no sandhi, so
+your compile carries no TLS stack and stays well under the compiler's 128 KiB static-data advisory.
 
 ## A first program
 

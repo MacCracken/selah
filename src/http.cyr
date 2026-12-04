@@ -28,16 +28,6 @@ fn _sl_as_resp(p): *SlHttpResponse {
     return p;
 }
 
-# The length of the longest prefix of the UTF-8 text p[0..n) that is at most `max` bytes and ends on a character
-# boundary (Rust: `&s[..s.floor_char_boundary(max)]`).
-#must_use
-fn _sl_truncate(p, n, max): i64 {
-    if (n <= max) { return n; }
-    var i = max;
-    while (i > 0 && load8(p + i) >= 128 && load8(p + i) < 192) { i = i - 1; }
-    return i;
-}
-
 # The length of the maximal invalid subpart at p[i] (its first byte starts no valid sequence there): the bytes Rust's
 # from_utf8_lossy replaces with one U+FFFD. 1 to 3.
 #must_use

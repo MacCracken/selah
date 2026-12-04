@@ -1,0 +1,73 @@
+# core_bundle.tcyr — the core bundle (dist/selah-core.cyr, `[lib.core]`, 1.0.2) as a consumer sees it: every module
+# but the network clients (src/http.cyr, src/capture.cyr's daimon client, src/daimon.cyr), so no sandhi.
+# `cyrius test` runs it with selah's own leaves prepended. scripts/check_core_bundle.py compiles it again with only
+# what a consumer's compile has (the core sidecar's leaves and selah's named dependencies' bundles), and requires that
+# compile to be warning-free (no `large static data`) and to pass. `cyrius distlib --check` keeps the bundle current.
+
+include "dist/selah-core.cyr"
+
+# A Str holding exactly the text.
+fn _c_is(s, text): i64 {
+    var n = strlen(text);
+    return s != 0 && str_len(s) == n && memeq(str_data(s), text, n) == 1;
+}
+
+# Calls a little of every module in the core bundle through it.
+fn main(): i64 {
+    alloc_init();
+    test_group("core bundle: the types, the codecs, annotate and redact");
+    var r = SlRect_new(f32_from(0.0), f32_from(0.0), f32_from(2.0), f32_from(1.0));
+    assert(r.area() == 2.0, "Rect::area");
+    assert(_c_is(selah_xml_escape("<a&b>", 5), "&lt;a&amp;b&gt;"), "xml_escape");
+    var img: *SlImage = SlImage_new(4, 4);
+    var pn = 0;
+    var pt, png = _sl_encode_image(img, SL_FMT_PNG, &pn);
+    assert(is_ok(pt) == 1 && load8(png) == 137, "a 4 x 4 PNG");
+    var bn = 0;
+    var ct, bmp = selah_convert_format(png, pn, SL_FMT_BMP, &bn);
+    assert(is_ok(ct) == 1 && load8(bmp) == 66 && load8(bmp + 1) == 77, "convert_format PNG -> BMP");
+    var jn = 0;
+    var jt, jpg = selah_convert_format(png, pn, SL_FMT_JPEG, &jn);
+    assert(is_ok(jt) == 1 && load8(jpg) == 255 && load8(jpg + 1) == 216, "convert_format PNG -> JPEG");
+    var anns = vec_new();
+    vec_push(anns, SlAnnotation_new(SL_KIND_REDACTION, r, SL_COLOR_BLACK));
+    var an = 0;
+    var at, out = selah_annotate_image(png, pn, anns, SL_FMT_PNG, &an);
+    assert(is_ok(at) == 1 && an > 0 && load8(out) == 137, "annotate_image");
+    var rn = 0;
+    var sugg = 0;
+    var rt, red = selah_redact_image(png, pn, 0, SL_FMT_PNG, &rn, &sugg);
+    assert(is_ok(rt) == 1 && rn > 0 && vec_len(sugg) == 0, "redact_image, nothing to find");
+    var found = selah_suggest_redactions("mail admin@example.com", 22);
+    assert(vec_len(found) == 1, "PII detection finds the e-mail address");
+    selah_bytes_free(bmp);
+    selah_bytes_free(jpg);
+    selah_bytes_free(out);
+    selah_bytes_free(red);
+
+    test_group("core bundle: history, save_to_file, the session type");
+    var hs: *SlHistoryStore = SlHistoryStore_open("/tmp/selah_core_bundle_smoke.jsonl");
+    var lt, lv = SlHistoryStore_list(hs, 10);
+    assert(is_ok(lt) == 1 && vec_len(lv) == 0, "HistoryStore::list on a missing file");
+    var path = "/tmp/selah_core_bundle_save.png";
+    var st, sv = SlCaptureClient_save_to_file(png, pn, path);
+    var sn = 0;
+    var back = file_read_whole_max(path, 1 << 20, &sn);
+    assert(is_ok(st) == 1 && back != 0 && sn == pn && memeq(back, png, pn) == 1, "save_to_file, read back");
+    var session = selah_detect_session_type();
+    assert(session == SL_SESSION_WAYLAND || session == SL_SESSION_X11, "detect_session_type");
+
+    test_group("core bundle: the version");
+    var vn = 0;
+    var vf = file_read_whole_max("VERSION", 64, &vn);
+    while (vn > 0 && (load8(vf + vn - 1) == 10 || load8(vf + vn - 1) == 13 || load8(vf + vn - 1) == 32)) {
+        vn = vn - 1;
+    }
+    assert(vf != 0 && vn == strlen(SL_VERSION) && memeq(vf, SL_VERSION, vn) == 1, "SL_VERSION is VERSION");
+    return assert_summary();
+}
+
+var exit_code = main();
+# Clamp before exiting: assert_summary() returns the raw failure COUNT, and a wait status is only 8 bits.
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

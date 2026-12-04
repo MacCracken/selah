@@ -6,6 +6,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-03
+
+A core bundle without the network clients, for consumers that annotate, redact, encode or copy to the clipboard but
+never call daimon or hoosh. Requested by soorat, whose screenshot profile could not take selah: the full bundle's
+static data is over the compiler's 128 KiB advisory in any including compile
+(`docs/development/issues/2026-12-03-a-bundle-without-the-http-client.md`, resolved). No API changed.
+
+### Added
+
+- **`dist/selah-core.cyr`, the `[lib.core]` profile** (`cyrius.cyml`). It holds everything in `dist/selah.cyr` except
+  the network clients: `src/http.cyr`, `src/capture.cyr`'s daimon client and `src/daimon.cyr`.
+  - Its sidecar, `dist/selah-core.deps`, drops `sandhi`, and with it `tls` and `sigil`.
+  - A consumer takes it with `modules = ["dist/selah-core.cyr"]`.
+  - Measured over a consumer's stdlib leaves (soorat's probe P33): the full bundle adds 163,264 B of static data, of
+    which `sandhi` is 113,376 B, and the core bundle adds 54,880 B. A consumer's compile of the core bundle alone
+    holds 68,504 B, where the full bundle's holds 177,256 B.
+- **`tests/core_bundle.tcyr`**: the core bundle as a consumer sees it (12 assertions). It covers the types, the three
+  encoders, `annotate_image`, `redact_image`, PII detection, the history, `save_to_file`, the session type and
+  `SL_VERSION`.
+- **`scripts/check_core_bundle.py`** (CI and the cleanliness check). `cyrius test` prepends sandhi to every unit, so
+  this check compiles the unit as a consumer's compile has it:
+  - the bundle names no network leaf, holds no network module and calls no network name;
+  - `tests/core_bundle.tcyr` compiles with only the sidecar's leaves and the named dependencies' bundles;
+  - that compile must be warning-free and pass, and the check reports its static data.
+
+  Six broken inputs make it fail: a network leaf in the sidecar, an `http.cyr` module, a call to `_sl_http_call`, the
+  full bundle in the core bundle's place, a failing assertion, and a missing leaf (`bayan`).
+
+### Changed
+
+- **`src/capture.cyr` is split.** The capture client's local half moved to the new `src/capture_local.cyr`, so the
+  core bundle has it without the HTTP client:
+  - `SlCaptureClient_save_to_file`, `selah_detect_session_type` and `SlCaptureClient_copy_to_clipboard`;
+  - their helpers, and `SlSessionType`.
+
+  `capture.cyr` keeps the daimon client. No function changed. `dist/selah.cyr` holds the same code, with
+  `capture_local.cyr` placed before `capture.cyr`.
+- **`_sl_truncate`** (the longest UTF-8 prefix within a byte count) moved from `src/http.cyr` to `src/json.cyr`, beside
+  the other UTF-8 helpers. The clipboard's error text uses it.
+
+### Verified
+
+- **The cleanliness check is clean.** 18 test units pass, with no warning besides the tolerated `large static data`.
+  - The golden corpus's counts are unchanged.
+  - distlib (three bundles), fmt, lint, vet, the build, the benches, `deps --locked` (with and without `mcp`) and
+    audit all pass.
+  - Surface parity has 0 missing, and the Rust-test ledger has 288 of 289 tests ported and 1 n/a.
+  - The README example and the core-bundle check pass, and there is no `@unsafe` and no abort.
+- **The three targets.** `parity.tcyr`, `selah.tcyr` and `core_bundle.tcyr` print identical output on x86_64 ELF,
+  aarch64 (qemu) and x86_64 PE (wine).
+  - `capture.tcyr` passes on x86_64 and aarch64.
+  - Under wine it fails 10 of 64, with output identical to 1.0.1's: the failures are not from this change.
+
 ## [1.0.1] - 2026-11-14
 
 chitra 1.4.1. chitra 1.4.0 and 1.4.1 answered the decoder issues selah filed at M3, and this release takes them up:

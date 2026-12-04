@@ -10,6 +10,12 @@
 Patch releases: each item retires a workaround or a limit when the named issue lands upstream, with no API change.
 Every issue is filed in its own repository, with selah's measurement.
 
+- [x] **1.0.2:** a bundle without the HTTP client, for soorat's screenshot profile
+  (`docs/development/issues/2026-12-03-a-bundle-without-the-http-client.md`): `dist/selah-core.cyr`, `[lib.core]`
+- [ ] sigil: six byte buffers declared as i64 slots, 78,400 B of every sandhi unit's static data (filed from soorat,
+  `sigil/docs/development/issues/2026-12-03-byte-buffers-declared-as-i64-slots.md`). The full bundle's compile on a
+  consumer's leaves would fall from about 177 KB to about 99 KB, under the advisory
+
 - [ ] bote: a setter for the stdio line limit (L23,
   `bote/docs/development/issues/2026-11-14-stdio-line-limit-has-no-setter.md`). selah sets 4 MiB, and ADR 0002 #25's
   limit of about 1,950 annotations a call goes

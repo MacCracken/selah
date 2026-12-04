@@ -5,10 +5,11 @@
 
 ## Version
 
-**1.0.1** in `VERSION`, ready for the maintainer's tag: 1.0.0 (the Cyrius port, M0–M7) on chitra 1.4.1, which fixed
-the decoder defects and limits selah filed (port-parity §11). The Rust crate's final
-release, 0.30.0 (tag `0.30.0`, commit `1a494b4`), stays frozen in `rust-old/` as the reference oracle until WebP is
-ported or dropped (port plan §7). Accuracy is the bar, and Rust is the floor
+**1.0.2** in `VERSION`, ready for the maintainer's tag. It adds a core bundle without the HTTP client
+(`dist/selah-core.cyr`, `[lib.core]`) for soorat's screenshot profile. 1.0.1 (tagged) was 1.0.0, the Cyrius port
+(M0–M7), on chitra 1.4.1, which fixed the decoder defects and limits selah filed (port-parity §11). The Rust
+crate's final release, 0.30.0 (tag `0.30.0`, commit `1a494b4`), stays frozen in `rust-old/` as the reference oracle
+until WebP is ported or dropped (port plan §7). Accuracy is the bar, and Rust is the floor
 ([ADR 0003](../adr/0003-accuracy-is-the-bar.md)). Plan of record: [`selah-port-plan.md`](selah-port-plan.md).
 
 ## Toolchain
@@ -34,8 +35,10 @@ ported or dropped (port plan §7). Accuracy is the bar, and Rust is the floor
 - Rust oracle: `rust-old/` (7,160 lines in `src/`, 289 tests), frozen; green from its new location (2026-11-14).
 - Cyrius: `src/` holds error, version_str, log, scratch, fmtf, json, uuid, rfc3339, geometry, the generated
   debug_data, core, the generated ai_data, ai, png_enc, bmp_enc, jpeg_enc, codec, fsutil, raster, annotate, the selah
-  facade, history, http, spawn, capture and daimon, bundled as `dist/selah.cyr` (`[lib]`), and mcp, which the
-  `[lib.mcp]` profile adds as `dist/selah-mcp.cyr` (about 11,000 lines in all, 470 of them generated tables);
+  facade, history, http, spawn, capture_local, capture and daimon, bundled as `dist/selah.cyr` (`[lib]`), and mcp,
+  which the `[lib.mcp]` profile adds as `dist/selah-mcp.cyr` (about 11,000 lines in all, 470 of them generated
+  tables). The `[lib.core]` profile leaves out the network clients (http, capture, daimon) as `dist/selah-core.cyr`,
+  whose sidecar has no sandhi.
   `src/main.cyr` is the build-smoke stub.
 - Surface parity: 113/113 public items, functions, methods, types, constants and re-exports
   (`scripts/surface_parity.py .`; `heartbeat` and `with_client` removed by ADR 0002 #5 and #9).
@@ -55,10 +58,12 @@ ported or dropped (port plan §7). Accuracy is the bar, and Rust is the floor
 
 ## Tests
 
-- `cyrius test` (16 suites): `tests/parity.tcyr` (the golden corpus), the ported Rust tests (`error`,
-  `geometry`, `core`, `ai`, `codec`, `annotate`, `fsutil`, `integration`, `history`, `http`, `capture`, `daimon` and
-  `mcp`: 274 Rust tests and 14 doctests), and `selah.tcyr` (the bundle, as a consumer sees it). The HTTP tests run
-  against a loopback mock server on a thread (`tests/mock_http.cyr`).
+- `cyrius test` (18 units, 3 of them in `tests/mcp/`): `tests/parity.tcyr` (the golden corpus), the ported Rust tests
+  (`error`, `geometry`, `core`, `ai`, `codec`, `annotate`, `fsutil`, `integration`, `history`, `http`, `capture`,
+  `daimon` and `mcp`: 274 Rust tests and 14 doctests), and `selah.tcyr` and `core_bundle.tcyr` (the bundles, as a
+  consumer sees them). The HTTP tests run against a loopback mock server on a thread (`tests/mock_http.cyr`).
+- `scripts/check_core_bundle.py` compiles `core_bundle.tcyr` with only a consumer's leaves. That compile is
+  warning-free, with 68,504 B of static data, 62,568 B under the advisory.
 - `tests/mcp/` (the MCP suites, the MCP golden harness, the `dist/selah-mcp.cyr` smoke test and the MCP benches) runs
   under a plain `cyrius test`: its `test.cyml` prepends bote. Under `--features mcp` every bote symbol would be
   defined twice.
@@ -88,7 +93,8 @@ Declared in `cyrius.cyml`, vendored in `lib/` and pinned in `cyrius.lock`:
 - optional, feature `mcp`: bote 3.8.15 (brings libro 2.11.3, majra 2.13.0, patra 1.16.6, sigil 3.13.15)
 - test scope: assert, bench
 
-Every build prints the tolerated `warning: large static data` advisory (the deps' aggregate tables; CLAUDE.md).
+Every build of selah's own units prints the tolerated `warning: large static data` advisory (the deps' aggregate
+tables; CLAUDE.md). A consumer's compile of the core bundle has no sandhi and does not.
 
 ## Consumers
 
@@ -115,13 +121,15 @@ taswir, aethersafta, kiran (planned): none is in Cyrius yet. Rust consumers stay
   (`sankoch/docs/development/issues/2026-11-14-every-compress-call-pays-110-us-to-reset-the-lz77-tables.md`, L20)
 - bote: a setter for the stdio line limit (`bote/docs/development/issues/2026-11-14-stdio-line-limit-has-no-setter.md`,
   L23)
+- sigil: six byte buffers declared as i64 slots, 78,400 B of every sandhi unit's static data
+  (`sigil/docs/development/issues/2026-12-03-byte-buffers-declared-as-i64-slots.md`, filed from soorat)
 - cyrius: large-block reuse in the freelist
   (`cyrius/docs/development/issues/2026-11-11-freelist-maps-every-block-over-4k.md`, pravash's; selah's data point
   appended, L24)
 
 ## Next
 
-The maintainer tags `1.0.1`.
+The maintainer tags `1.0.2`; soorat's screenshot profile takes `dist/selah-core.cyr` from it.
 [`roadmap.md`](roadmap.md) schedules the rest: 1.0.x patches as upstream fixes land, 1.1.0 for the selah-side items
 unblocked now (CMYK conversion, a format-aware metadata scan, MCP path confinement and a render budget), 1.2.0 for
 the live services, 1.3.0 for WebP and retiring `rust-old/`. Each ledger row leaves when its upstream fix lands.

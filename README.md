@@ -36,16 +36,20 @@ In your `cyrius.cyml`:
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.0.1"
+tag = "1.0.2"
 modules = ["dist/selah.cyr"]
 ```
+
+If you don't use the daimon and hoosh clients (capture over HTTP, OCR), take the core bundle instead:
+`modules = ["dist/selah-core.cyr"]`. It has everything else, the clipboard included, without sandhi's TLS stack, so
+your compile stays well under the compiler's 128 KiB static-data advisory.
 
 For the MCP server, take the `mcp` profile's bundle instead, and declare bote yourself:
 
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.0.1"
+tag = "1.0.2"
 modules = ["dist/selah-mcp.cyr"]
 
 [deps.bote]
