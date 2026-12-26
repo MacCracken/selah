@@ -417,6 +417,260 @@ fn _t_sniff(): i64 {
     return 0;
 }
 
+# The score of the row o[1..n) by the plain definition: the sum of |byte|, each read as signed.
+fn _t_png_score(o, n): i64 {
+    var t = 0;
+    var i = 1;
+    while (i < n) {
+        var v = load8(o + i);
+        if (v >= 128) { v = 256 - v; }
+        t = t + v;
+        i = i + 1;
+    }
+    return t;
+}
+
+# Row `cur` filtered by filter f into o, a byte at a time, as the PNG specification (12.4) defines the filters.
+fn _t_png_ref_row(o, cur, prev, stride, f): i64 {
+    store8(o, f);
+    var i = 0;
+    while (i < stride) {
+        var a = 0;
+        var c = 0;
+        if (i >= 4) {
+            a = load8(cur + i - 4);
+            c = load8(prev + i - 4);
+        }
+        var b = load8(prev + i);
+        var p = 0;
+        if (f == 1) { p = a; }
+        if (f == 2) { p = b; }
+        if (f == 3) { p = (a + b) / 2; }
+        if (f == 4) {
+            var e = a + b - c;
+            var pa = e - a;
+            var pb = e - b;
+            var pc = e - c;
+            if (pa < 0) { pa = -pa; }
+            if (pb < 0) { pb = -pb; }
+            if (pc < 0) { pc = -pc; }
+            p = c;
+            if (pb <= pc) { p = b; }
+            if (pa <= pb && pa <= pc) { p = a; }
+        }
+        store8(o + 1 + i, (load8(cur + i) - p) & 255);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# 1 when _sl_png_filter_rows gives, for the w × h image px, the rows the definition gives: each filter written out,
+# the least score kept, the lowest filter on a tie. `used` counts the filters chosen.
+fn _t_png_rows_agree(px, w, h, used): i64 {
+    var stride = w * 4;
+    var row = stride + 1;
+    var dst = fl_alloc(h * row);
+    var one = fl_alloc(row);
+    var zero = fl_calloc(stride);
+    _sl_png_filter_rows(px, w, h, dst);
+    var ok = 1;
+    var y = 0;
+    while (y < h) {
+        var prev = zero;
+        if (y > 0) { prev = px + (y - 1) * stride; }
+        var best = 0;
+        var bs = 9223372036854775807;
+        var f = 0;
+        while (f < 5) {
+            _t_png_ref_row(one, px + y * stride, prev, stride, f);
+            var sc = _t_png_score(one, row);
+            if (sc < bs) {
+                bs = sc;
+                best = f;
+            }
+            f = f + 1;
+        }
+        _t_png_ref_row(one, px + y * stride, prev, stride, best);
+        if (memeq(one, dst + y * row, row) == 0) { ok = 0; }
+        store64(used + best * 8, load64(used + best * 8) + 1);
+        y = y + 1;
+    }
+    fl_free(dst);
+    fl_free(one);
+    fl_free(zero);
+    return ok;
+}
+
+fn _t_png_filters_match_the_definition(): i64 {
+    test_group("PNG filters: eight bytes at a time as one at a time");
+    var used: i64[5];
+    var f = 0;
+    while (f < 5) {
+        used[f] = 0;
+        f = f + 1;
+    }
+    var seed = 88172645463325252;
+    var bad = 0;
+    var kind = 0;
+    while (kind < 6) {
+        var w = 1;
+        while (w <= 19) {
+            var h = 6;
+            var px = fl_alloc(w * h * 4);
+            var i = 0;
+            while (i < w * h * 4) {
+                seed = seed ^ (seed << 13);
+                seed = seed ^ (seed >> 7);
+                seed = seed ^ (seed << 17);
+                var x = (i / 4) % w;
+                var y = i / (w * 4);
+                var v = seed & 255;                                  # noise
+                if (kind == 1) { v = (seed & 1) * 255; }             # extremes
+                if (kind == 2) { v = x * 3 + y * 5 + (seed & 3); }   # a plane, nearly
+                if (kind == 3) { v = x * 11; }                       # columns
+                if (kind == 4) { v = y * 40 + (seed & 1); }          # rows
+                if (kind == 5) { v = (x * y * 7 + (i & 3) * 60) ^ (seed & 7); }
+                store8(px + i, v & 255);
+                i = i + 1;
+            }
+            if (_t_png_rows_agree(px, w, h, &used) == 0) { bad = bad + 1; }
+            fl_free(px);
+            w = w + 1;
+        }
+        kind = kind + 1;
+    }
+    assert(bad == 0, "every row the same");
+    assert(used[0] > 0 && used[1] > 0 && used[2] > 0 && used[3] > 0 && used[4] > 0, "every filter chosen somewhere");
+    # Every (a, b, c) at the lane edges and between, through the word predictor.
+    var wrong = 0;
+    var a = 0;
+    while (a < 256) {
+        var b = 0;
+        while (b < 256) {
+            var c = 0;
+            while (c < 256) {
+                var got = _sl_paeth_word(a * 0x0101010101010101, b * 0x0101010101010101, c * 0x0101010101010101);
+                if (got != _sl_png_paeth(a, b, c) * 0x0101010101010101) { wrong = wrong + 1; }
+                c = c + 5;
+            }
+            b = b + 3;
+        }
+        a = a + 3;
+    }
+    assert(wrong == 0, "the Paeth predictor");
+    return 0;
+}
+
+# Noise in every channel, the alpha too, does not compress: from about 250 x 250 pixels sankoch's stream is longer than
+# zlib's stored blocks would be, and the encoder's buffer has to hold it.
+fn _t_png_of_noise(): i64 {
+    test_group("PNG: pixels that do not compress");
+    var w = 512;
+    var h = 512;
+    var img: *SlImage = _t_noise(w, h, 7);
+    var n = 0;
+    var d = 0;
+    var t, v = selah_encode_rgba(img.pixels, w, h, SL_FMT_PNG, 0, &n, &d);
+    assert(is_ok(t) == 1 && n > h * (1 + w * 4), "encoded, longer than its pixels");
+    if (is_ok(t) == 1) {
+        var dt, dv = _sl_decode_image(v, n);
+        var back: *SlImage = _sl_as_image(dv);
+        assert(is_ok(dt) == 1 && back.width == w && back.height == h, "the size");
+        assert(memeq(back.pixels, img.pixels, w * h * 4) == 1, "every byte");
+        SlImage_free(back);
+        selah_bytes_free(v);
+    }
+    SlImage_free(img);
+    return 0;
+}
+
+# The Display of selah_encode_rgba's refusal, or an empty Str when it answered.
+fn _t_encode_err(px, w, h, fmt, code): Str {
+    var n = 77;
+    var d = 0;
+    var t, v = selah_encode_rgba(px, w, h, fmt, 75, &n, &d);
+    if (is_ok(t) == 1) { return str_from(""); }
+    assert(v == code && n == 0, "the code, and no length");
+    return selah_error_display(v, d);
+}
+
+fn _t_encode_rgba(): i64 {
+    test_group("encode_rgba: raw pixels to PNG, BMP and JPEG");
+    var img: *SlImage = _t_noise(31, 17, 99);
+    var px = img.pixels;
+    var fmt = SL_FMT_PNG;
+    while (fmt <= SL_FMT_BMP) {
+        if (fmt == SL_FMT_PNG || fmt == SL_FMT_BMP) {
+            var n = 0;
+            var t, v = selah_encode_rgba(px, 31, 17, fmt, 0, &n);
+            var dt, dv = _sl_decode_image(v, n);
+            var back: *SlImage = _sl_as_image(dv);
+            assert(is_ok(t) == 1 && is_ok(dt) == 1 && back.width == 31 && back.height == 17, "the size");
+            assert(memeq(back.pixels, px, 31 * 17 * 4) == 1, "every pixel, the alpha too");
+            SlImage_free(back);
+            selah_bytes_free(v);
+        }
+        fmt = fmt + 1;
+    }
+    # The 1 x 1 opaque red BMP, byte by byte at its ends: B, G, R, A at offset 122.
+    var red = "\xff\x00\x00\xff";
+    var bn = 0;
+    var bt, bmp = selah_encode_rgba(red, 1, 1, SL_FMT_BMP, 0, &bn);
+    assert(is_ok(bt) == 1 && bn == 126 && load16(bmp) == 0x4D42 && load32(bmp + 122) == 0xFFFF0000, "a red BMP");
+    selah_bytes_free(bmp);
+    # The quality reaches the encoder: more of it, more bytes; past the ends, the end.
+    var q: i64[5];
+    q[0] = -3;
+    q[1] = 1;
+    q[2] = 75;
+    q[3] = 100;
+    q[4] = 1000;
+    var len: i64[5];
+    var k = 0;
+    while (k < 5) {
+        var jn = 0;
+        var jt, jpg = selah_encode_rgba(px, 31, 17, SL_FMT_JPEG, q[k], &jn);
+        assert(is_ok(jt) == 1 && load16(jpg) == 0xD8FF && load16(jpg + jn - 2) == 0xD9FF, "SOI to EOI");
+        len[k] = jn;
+        selah_bytes_free(jpg);
+        k = k + 1;
+    }
+    assert(len[0] == len[1] && len[1] < len[2] && len[2] < len[3] && len[3] == len[4], "quality 1 to 100");
+
+    # selah's other functions write quality 75: libjpeg's scaling halves the Annex K tables, so the luma table's first
+    # entry is 8 (16 there) and the chroma table's 9 (17 there), at offsets 25 and 94.
+    var pn = 0;
+    var pt, png = selah_encode_rgba(px, 31, 17, SL_FMT_PNG, 0, &pn);
+    var cn = 0;
+    var ct, conv = selah_convert_format(png, pn, SL_FMT_JPEG, &cn);
+    assert(is_ok(pt) == 1 && is_ok(ct) == 1 && load8(conv + 25) == 8 && load8(conv + 94) == 9, "quality 75");
+    selah_bytes_free(png);
+    selah_bytes_free(conv);
+
+    var lead = "annotation error: failed to encode image: ";
+    assert(_t_str_has(_t_encode_err(0, 1, 1, SL_FMT_PNG, SL_ERR_ANNOTATION), "image: no pixels") == 1, "no pixels");
+    assert(_t_str_has(_t_encode_err(px, 0, 5, SL_FMT_BMP, SL_ERR_ANNOTATION), "must be 1 or more") == 1, "no width");
+    assert(_t_str_has(_t_encode_err(px, 5, -1, SL_FMT_PNG, SL_ERR_ANNOTATION), "must be 1 or more") == 1, "no height");
+    assert(_t_str_has(_t_encode_err(px, 65536, 1, SL_FMT_JPEG, SL_ERR_ANNOTATION), "at most 65535") == 1, "JPEG width");
+    assert(_t_str_has(_t_encode_err(px, 1, 65536, SL_FMT_JPEG, SL_ERR_ANNOTATION), "at most 65535") == 1, "or height");
+    assert(_t_str_has(_t_encode_err(px, 32769, 32768, SL_FMT_BMP, SL_ERR_ANNOTATION), "too many pixels") == 1,
+      "past 2^30 pixels");
+    assert(_t_str_has(_t_encode_err(px, 4611686018427387904, 4, SL_FMT_PNG, SL_ERR_ANNOTATION), "too many") == 1,
+      "w * h * 4 overflows");
+    assert(_t_str_has(_t_encode_err(px, 1, 1, SL_FMT_WEBP, SL_ERR_UNSUPPORTED_FORMAT), "unsupported format: WebP") == 1,
+      "WebP");
+    assert(_t_str_has(_t_encode_err(px, 1, 1, 99, SL_ERR_UNSUPPORTED_FORMAT), "unknown image format") == 1, "none");
+    # Exactly 2^30 pixels: over 1 GiB for PNG and over 4 GiB for BMP, both refused before a pixel is read.
+    assert(_t_str_has(_t_encode_err(px, 32768, 32768, SL_FMT_PNG, SL_ERR_ANNOTATION), "out of range") == 1, "a PNG");
+    assert(_t_str_has(_t_encode_err(px, 32768, 32768, SL_FMT_BMP, SL_ERR_ANNOTATION), "out of range") == 1, "a BMP");
+    fl_fail_after(0);
+    var nm = _t_encode_err(px, 31, 17, SL_FMT_PNG, SL_ERR_ANNOTATION);
+    fl_fail_after(-1);
+    assert(_t_str_has(nm, "out of memory") == 1 && _t_str_has(nm, lead) == 1, "no memory");
+    SlImage_free(img);
+    return 0;
+}
+
 # Runs the suite; the exit code is the failure count, clamped.
 fn main(): i64 {
     _t_convert_format_png_to_bmp();
@@ -435,6 +689,9 @@ fn main(): i64 {
     _t_decode_memory_returned();
     _t_refusal_codes();
     _t_sniff();
+    _t_png_filters_match_the_definition();
+    _t_png_of_noise();
+    _t_encode_rgba();
     return assert_summary();
 }
 

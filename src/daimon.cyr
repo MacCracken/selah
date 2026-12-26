@@ -12,15 +12,17 @@
 #     the first choice's content, is read as Rust read its OCR response: `text` (a string, else empty), `confidence`
 #     (a number, else 0, clamped to 0..1), `regions` (each `{x, y, width, height}` normalized, a non-finite or empty
 #     one dropped: Rust's parse_region).
-#   - hoosh refuses a request body over 1 MiB, which a full-screen image usually is (L8, filed). When the request
-#     would be over, the image is decoded, re-encoded as JPEG and, while still too big, shrunk by an area average; the
-#     regions the model returns are scaled back to the source image's coordinates.
+#   - hoosh takes a request body of 8 MiB unless its configuration says otherwise. When the request would be over, the
+#     image is decoded, re-encoded as JPEG and, while still too big, shrunk by an area average; the regions the model
+#     returns are scaled back to the source image's coordinates. When a request over 1 MiB (hoosh's limit before 2.13.2)
+#     is answered 413, or its connection breaks, hoosh is asked once more, with the image fitted under 1 MiB.
 
 const _SL_DAIMON_TIMEOUT_MS = 30000;
 const _SL_HOOSH_TIMEOUT_MS = 60000;
 const _SL_MAX_AGENT_ID_LEN = 256;
-# hoosh's MAX_REQUEST_BODY (src/lib/pool.cyr).
-const _SL_HOOSH_MAX_REQUEST = 1048576;
+# hoosh's `[server] max_body_bytes` when it is not set, and what it was before hoosh 2.13.2.
+const _SL_HOOSH_MAX_REQUEST = 8388608;
+const _SL_HOOSH_SMALL_REQUEST = 1048576;
 
 struct SlDaimonConfig { endpoint: i64; api_key: i64; }
 struct SlHooshConfig { endpoint: i64; model: i64; }
@@ -63,6 +65,10 @@ fn SlDaimonConfig_new(endpoint, api_key): *SlDaimonConfig {
     if (c == 0) { return 0; }
     c.endpoint = _sl_fl_dupz(endpoint);
     c.api_key = _sl_fl_dupz(api_key);
+    if ((endpoint != 0 && c.endpoint == 0) || (api_key != 0 && c.api_key == 0)) {
+        SlDaimonConfig_free(c);
+        return 0;
+    }
     return c;
 }
 
@@ -109,13 +115,15 @@ fn SlDaimonConfig_to_json(c: *SlDaimonConfig, sb): i64 {
 }
 
 # An Option<String> field as serde reads it: absent or null is None (stores 0), a string is Some (stores a freelist
-# copy). Returns 1, or 0 for any other type.
+# copy). Returns 1, 0 for any other type, or -1 when out of memory.
 fn _sl_json_opt_str(v, out): i64 {
     store64(out, 0);
     if (v == 0 || bayan_json_v_is_null(v) == true) { return 1; }
     var s = _sl_json_as_str(v);
     if (s == 0) { return 0; }
-    store64(out, _sl_fl_dup(str_data(s), str_len(s)));
+    var copy = _sl_fl_dup(str_data(s), str_len(s));
+    if (copy == 0) { return -1; }
+    store64(out, copy);
     return 1;
 }
 
@@ -140,9 +148,17 @@ fn SlDaimonConfig_from_json(p, n, detail_out = 0): Result {
             var cc: *SlDaimonConfig = _sl_as_dconf(c);
             cc.endpoint = _sl_fl_dup(str_data(ep), str_len(ep));
             cc.api_key = key;
+            if (cc.endpoint == 0) {
+                SlDaimonConfig_free(c);
+                c = 0;
+            }
+        } elif (key != 0) {
+            fl_free(key);
         }
+        if (c == 0) { ok = -1; }
     }
     _sl_scratch_free(a);
+    if (a == 0 || ok < 0) { return _sl_fail_cstr(SL_ERR_SERDE, detail_out, "DaimonConfig: out of memory"); }
     if (c == 0) {
         return _sl_fail_cstr(SL_ERR_SERDE, detail_out, "DaimonConfig: `endpoint` and `api_key` (or null) expected");
     }
@@ -156,6 +172,10 @@ fn SlHooshConfig_new(endpoint, model): *SlHooshConfig {
     if (c == 0) { return 0; }
     c.endpoint = _sl_fl_dupz(endpoint);
     c.model = _sl_fl_dupz(model);
+    if ((endpoint != 0 && c.endpoint == 0) || (model != 0 && c.model == 0)) {
+        SlHooshConfig_free(c);
+        return 0;
+    }
     return c;
 }
 
@@ -208,9 +228,17 @@ fn SlHooshConfig_from_json(p, n, detail_out = 0): Result {
             var cc: *SlHooshConfig = _sl_as_hconf(c);
             cc.endpoint = _sl_fl_dup(str_data(ep), str_len(ep));
             cc.model = model;
+            if (cc.endpoint == 0) {
+                SlHooshConfig_free(c);
+                c = 0;
+            }
+        } elif (model != 0) {
+            fl_free(model);
         }
+        if (c == 0) { ok = -1; }
     }
     _sl_scratch_free(a);
+    if (a == 0 || ok < 0) { return _sl_fail_cstr(SL_ERR_SERDE, detail_out, "HooshConfig: out of memory"); }
     if (c == 0) {
         return _sl_fail_cstr(SL_ERR_SERDE, detail_out, "HooshConfig: `endpoint` (a string) expected");
     }
@@ -244,13 +272,18 @@ fn _sl_validate_agent_id(id, n, detail_out = 0): Result {
 # ── DaimonClient ─────────────────────────────────────────────────────────────────────
 
 # A client for `config` (copied; the endpoint's trailing slashes dropped), with Rust's 30 s timeout. 0 when out of
-# memory.
+# memory, `config` 0 included: the constructors above return that then.
 #must_use
 fn SlDaimonClient_with_config(config: *SlDaimonConfig): *SlDaimonClient {
+    if (config == 0) { return 0; }
     var c: *SlDaimonClient = _sl_as_daimon(fl_calloc(sizeof(SlDaimonClient)));
     if (c == 0) { return 0; }
     c.endpoint = _sl_fl_dup(config.endpoint, _sl_trim_slashes(config.endpoint));
     c.api_key = _sl_fl_dupz(config.api_key);
+    if (c.endpoint == 0 || (config.api_key != 0 && c.api_key == 0)) {
+        SlDaimonClient_free(c);
+        return 0;
+    }
     c.timeout_ms = _SL_DAIMON_TIMEOUT_MS;
     return c;
 }
@@ -302,6 +335,7 @@ fn _sl_register_body(sb, name): i64 {
 # Registers with daimon as `name` (D2: `POST /v1/agents` with {"name", "type": "Service"}). Ok(the agent id daimon
 # assigned, its integer `id` as a decimal NUL-terminated Str) or Err(SL_ERR_API).
 fn SlDaimonClient_register_agent(c: *SlDaimonClient, name, detail_out = 0): Result {
+    if (c == 0) { return _sl_api_fail(detail_out, "daimon register", "out of memory"); }
     var segs = vec_new();
     vec_push(segs, "v1");
     vec_push(segs, "agents");
@@ -313,7 +347,7 @@ fn SlDaimonClient_register_agent(c: *SlDaimonClient, name, detail_out = 0): Resu
     var resp: SlHttpResponse = SlHttpResponse { 0, 0, 0 };
     var rp: *SlHttpResponse = _sl_as_resp(&resp);
     var t, v = _sl_http_call("POST", str_data(url), c.api_key, str_data(body), str_len(body), c.timeout_ms,
-        _SL_MAX_API_RESPONSE_BYTES, "daimon register failed", "daimon register", rp, detail_out);
+      _SL_MAX_API_RESPONSE_BYTES, "daimon register failed", "daimon register", rp, detail_out);
     if (is_err_result(t) == 1) { return Err(v); }
     var st, sv = _sl_http_check_status(rp, "daimon register", detail_out);
     if (is_err_result(st) == 1) {
@@ -352,13 +386,18 @@ fn SlDaimonClient_register_agent(c: *SlDaimonClient, name, detail_out = 0): Resu
 # ── HooshClient ──────────────────────────────────────────────────────────────────────
 
 # A client for `config` (copied; the endpoint's trailing slashes dropped), with Rust's 60 s timeout. 0 when out of
-# memory.
+# memory, `config` 0 included.
 #must_use
 fn SlHooshClient_with_config(config: *SlHooshConfig): *SlHooshClient {
+    if (config == 0) { return 0; }
     var c: *SlHooshClient = _sl_as_hoosh(fl_calloc(sizeof(SlHooshClient)));
     if (c == 0) { return 0; }
     c.endpoint = _sl_fl_dup(config.endpoint, _sl_trim_slashes(config.endpoint));
     c.model = _sl_fl_dupz(config.model);
+    if (c.endpoint == 0 || (config.model != 0 && c.model == 0)) {
+        SlHooshClient_free(c);
+        return 0;
+    }
     c.timeout_ms = _SL_HOOSH_TIMEOUT_MS;
     return c;
 }
@@ -388,66 +427,46 @@ fn SlHooshClient_endpoint(c: *SlHooshClient): i64 {
     return c.endpoint;
 }
 
-var _SL_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-# Appends data[0..n) as standard padded base64 (RFC 4648 §4), straight into the builder (allocator `a`).
-# UPSTREAM(L19): bayan_base64_encode allocates its output on the bump heap only.
+# Appends data[0..n) as standard padded base64 (RFC 4648 §4). 0, or -1 when out of memory.
 fn _sl_base64_into(a, sb, data, n): i64 {
-    var i = 0;
-    var quad: u8[8];
+    if (n <= 0) { return 0; }
+    var len = bayan_base64_encode_len(n);
+    var p = bayan_base64_encode_a(fl_allocator(), data, n);
+    if (p == 0) { return -1; }
     var hdr: i64[2];
-    hdr[0] = &quad;
-    hdr[1] = 4;
-    while (i < n) {
-        var b0 = load8(data + i);
-        var b1 = 0;
-        var b2 = 0;
-        if (i + 1 < n) { b1 = load8(data + i + 1); }
-        if (i + 2 < n) { b2 = load8(data + i + 2); }
-        store8(&quad, load8(_SL_B64 + (b0 >> 2)));
-        store8(&quad + 1, load8(_SL_B64 + (((b0 & 3) << 4) | (b1 >> 4))));
-        store8(&quad + 2, 61);
-        store8(&quad + 3, 61);
-        if (i + 1 < n) { store8(&quad + 2, load8(_SL_B64 + (((b1 & 15) << 2) | (b2 >> 6)))); }
-        if (i + 2 < n) { store8(&quad + 3, load8(_SL_B64 + (b2 & 63))); }
-        str_builder_add_a(a, sb, &hdr);
-        i = i + 3;
-    }
-    return 0;
+    hdr[0] = p;
+    hdr[1] = len;
+    var r = str_builder_add_a(a, sb, &hdr);
+    fl_free(p);
+    return r;
 }
 
-# What the model is asked (a NUL-terminated Str, built once).
-var _sl_ocr_prompt_s = 0;
-
+# What the model is asked.
 #must_use
 fn _sl_ocr_prompt(): i64 {
-    if (_sl_ocr_prompt_s != 0) { return _sl_ocr_prompt_s; }
-    var sb = str_builder_new();
-    str_builder_add_cstr(sb, "Extract all of the text in this image. ");
-    str_builder_add_cstr(sb, "Answer with only a JSON object and nothing else: ");
-    str_builder_add_cstr(sb, "{\"text\": the text, lines separated by \\n, \"confidence\": your confidence from 0 ");
-    str_builder_add_cstr(sb, "to 1, \"regions\": [{\"x\": left, \"y\": top, \"width\": w, \"height\": h} in ");
-    str_builder_add_cstr(sb, "pixels of this image, one per line of text]}.");
-    _sl_ocr_prompt_s = str_builder_build(sb);
-    return _sl_ocr_prompt_s;
+    return "Extract all of the text in this image. Answer with only a JSON object and nothing else: "
+        + "{\"text\": the text, lines separated by \\n, \"confidence\": your confidence from 0 to 1, "
+        + "\"regions\": [{\"x\": left, \"y\": top, \"width\": w, \"height\": h} in pixels of this image, "
+        + "one per line of text]}.";
 }
 
-# The chat-completions request for data[0..n) of MIME type `mime`, built in allocator `a`: a NUL-terminated Str.
+# The chat-completions request for data[0..n) of MIME type `mime`, built in allocator `a`: a NUL-terminated Str, or 0
+# when out of memory.
 fn _sl_ocr_request(a, model, mime, data, n): Str {
     var sb = str_builder_new_a(a);
-    str_builder_add_cstr_a(a, sb, "{\"model\":");
-    var mb = str_builder_new_a(a);
-    _sl_json_str(mb, model, strlen(model));
-    str_builder_add_a(a, sb, str_builder_build_a(a, mb));
-    str_builder_add_cstr_a(a, sb, ",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":");
-    var pb = str_builder_new_a(a);
-    _sl_json_str_s(pb, _sl_ocr_prompt());
-    str_builder_add_a(a, sb, str_builder_build_a(a, pb));
-    str_builder_add_cstr_a(a, sb, "},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:");
-    str_builder_add_cstr_a(a, sb, mime);
-    str_builder_add_cstr_a(a, sb, ";base64,");
-    _sl_base64_into(a, sb, data, n);
-    str_builder_add_cstr_a(a, sb, "\"}}]}]}");
+    if (sb == 0) { return 0; }
+    # Only the `_a` appends here: the plain ones end the process when they are refused memory.
+    var r = str_builder_add_cstr_a(a, sb, "{\"model\":");
+    r = r | str_builder_add_json_cstr_a(a, sb, model);
+    r = r | str_builder_add_cstr_a(a, sb, ",\"messages\":[{\"role\":\"user\",\"content\":[");
+    r = r | str_builder_add_cstr_a(a, sb, "{\"type\":\"text\",\"text\":");
+    r = r | str_builder_add_json_cstr_a(a, sb, _sl_ocr_prompt());
+    r = r | str_builder_add_cstr_a(a, sb, "},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:");
+    r = r | str_builder_add_cstr_a(a, sb, mime);
+    r = r | str_builder_add_cstr_a(a, sb, ";base64,");
+    r = r | _sl_base64_into(a, sb, data, n);
+    r = r | str_builder_add_cstr_a(a, sb, "\"}}]}]}");
+    if (r != 0) { return 0; }
     return str_builder_build_a(a, sb);
 }
 
@@ -594,10 +613,26 @@ fn _sl_json_finite(v): i64 {
     return 1;
 }
 
+# Frees what _sl_ocr_from_answer had of a result when it ran out of memory: the struct, the text and the rects of the
+# vec `boxes`, each 0 when there is none.
+fn _sl_ocr_drop(o, text, boxes): i64 {
+    if (boxes != 0) {
+        var i = 0;
+        while (i < vec_len(boxes)) {
+            fl_free(vec_get(boxes, i));
+            i = i + 1;
+        }
+    }
+    if (text != 0) { fl_free(text); }
+    if (o != 0) { fl_free(o); }
+    return 0;
+}
+
 # The OCR result from the model's answer p[0..n), read as Rust read its OCR response (a serde_json Value), the
 # regions' coordinates multiplied by fx and fy. Ok(*SlOcrResult) or Err(SL_ERR_API) when it is not JSON.
 fn _sl_ocr_from_answer(p, n, fx: f64, fy: f64, detail_out = 0): Result {
     var a = _sl_scratch_new();
+    if (a == 0) { return _sl_api_fail(detail_out, "hoosh OCR", "out of memory"); }
     var v = _sl_json_parse_a(a, p, n);
     if (v == 0 || _sl_json_finite(v) == 0) {
         _sl_scratch_free(a);
@@ -605,8 +640,14 @@ fn _sl_ocr_from_answer(p, n, fx: f64, fy: f64, detail_out = 0): Result {
     }
     var o: *SlOcrResult = _sl_as_ocr(fl_calloc(sizeof(SlOcrResult)));
     var ts = _sl_json_as_str(_sl_json_member(v, "text"));
+    var td = 0;
+    if (ts != 0) { td = _sl_fl_dup(str_data(ts), str_len(ts)); }
+    if (o == 0 || (ts != 0 && td == 0)) {
+        _sl_ocr_drop(o, td, 0);
+        _sl_scratch_free(a);
+        return _sl_api_fail(detail_out, "hoosh OCR", "out of memory");
+    }
     if (ts != 0) {
-        var td = _sl_fl_dup(str_data(ts), str_len(ts));
         o.text = str_new(td, str_len(ts));
     } else {
         o.text = str_from("");
@@ -623,6 +664,11 @@ fn _sl_ocr_from_answer(p, n, fx: f64, fy: f64, detail_out = 0): Result {
             var rb: SlRect = SlRect_default();
             if (_sl_parse_region(bayan_json_v_arr_get(regs, i), fx, fy, &rb) == 1) {
                 var rp: *SlRect = _sl_as_rect(fl_alloc(sizeof(SlRect)));
+                if (rp == 0) {
+                    _sl_ocr_drop(o, td, boxes);
+                    _sl_scratch_free(a);
+                    return _sl_api_fail(detail_out, "hoosh OCR", "out of memory");
+                }
                 rp.min_x = rb.min_x;
                 rp.min_y = rb.min_y;
                 rp.max_x = rb.max_x;
@@ -656,19 +702,23 @@ fn _sl_unfence(p, n): (i64, i64) {
     return (s2, l2);
 }
 
-# The request for the image data[0..n), fitted under hoosh's body cap (L8): the image as it is when that fits, else
+# The request for the image data[0..n), fitted under hoosh's body cap `cap`: the image as it is when that fits, else
 # decoded, then JPEG-encoded and shrunk until it does. Builds it in allocator `a` and stores the axis factors from the
 # image sent back to the source at fx_out and fy_out. Ok(Str) or Err(SL_ERR_API).
-fn _sl_ocr_fit(a, model, data, n, fx_out: *f64, fy_out: *f64, detail_out): Result {
+fn _sl_ocr_fit(a, model, data, n, cap, fx_out: *f64, fy_out: *f64, detail_out): Result {
+    *fx_out = 1.0;
+    *fy_out = 1.0;
     var req = _sl_ocr_request(a, model, _sl_guess_mime(data, n), data, n);
-    if (str_len(req) <= _SL_HOOSH_MAX_REQUEST) { return Ok(req); }
+    if (req == 0) { return _sl_api_fail(detail_out, "hoosh OCR", "out of memory"); }
+    if (str_len(req) <= cap) { return Ok(req); }
     var d = 0;
     var it, iv = _sl_decode_image(data, n, &d);
     if (is_err_result(it) == 1) {
         if (detail_out == 0) { return Err(SL_ERR_API); }
         var eb = str_builder_new();
-        str_builder_add_cstr(eb, "hoosh OCR: the image is over hoosh's 1 MiB request limit and could not be decoded ");
-        str_builder_add_cstr(eb, "to shrink it: ");
+        str_builder_add_cstr(eb, "hoosh OCR: the image is over hoosh's ");
+        str_builder_add_int(eb, cap / 1048576);
+        str_builder_add_cstr(eb, " MiB request limit and could not be decoded to shrink it: ");
         if (d != 0) { str_builder_add(eb, d); }
         return _sl_fail(SL_ERR_API, detail_out, str_builder_build(eb));
     }
@@ -685,12 +735,13 @@ fn _sl_ocr_fit(a, model, data, n, fx_out: *f64, fy_out: *f64, detail_out): Resul
         if (jpg == 0) { break; }
         req = _sl_ocr_request(a, model, "image/jpeg", jpg, jl);
         fl_free(jpg);
+        if (req == 0) { break; }
         var size = str_len(req);
-        if (size <= _SL_HOOSH_MAX_REQUEST || (w2 == 1 && h2 == 1)) {
+        if (size <= cap || (w2 == 1 && h2 == 1)) {
             if (own == 1) { fl_free(px); }
             SlImage_free(img);
-            if (size > _SL_HOOSH_MAX_REQUEST) {
-                return _sl_api_fail(detail_out, "hoosh OCR", "the request cannot be made to fit hoosh's 1 MiB limit");
+            if (size > cap) {
+                return _sl_api_fail(detail_out, "hoosh OCR", "the request cannot be made to fit hoosh's limit");
             }
             var fw: f64 = f64_from(w);
             var fw2: f64 = f64_from(w2);
@@ -704,7 +755,7 @@ fn _sl_ocr_fit(a, model, data, n, fx_out: *f64, fy_out: *f64, detail_out): Resul
         }
         # Shrink by the square root of the overshoot, and a little more, so the next try usually fits.
         var fs: f64 = f64_from(size);
-        var fcap: f64 = f64_from(_SL_HOOSH_MAX_REQUEST);
+        var fcap: f64 = f64_from(cap);
         var ratio: f64 = fcap / fs;
         var scale: f64 = f64_sqrt(ratio) * 0.9;
         var nw: f64 = f64_from(w2) * scale;
@@ -724,11 +775,35 @@ fn _sl_ocr_fit(a, model, data, n, fx_out: *f64, fy_out: *f64, detail_out): Resul
     return _sl_api_fail(detail_out, "hoosh OCR", "out of memory");
 }
 
+# Asks hoosh once: the request for the image data[0..n) fitted under `cap`, posted to `url`. Stores the axis factors at
+# fx_out and fy_out, and the request's length at len_out, 0 when none could be built. Ok(0) with the response at `rp`,
+# whose status the caller checks, or Err(SL_ERR_API) with rp.status as _sl_http_call leaves it.
+fn _sl_ocr_ask(c: *SlHooshClient, url, data, n, cap, fx_out: *f64, fy_out: *f64, rp: *SlHttpResponse, len_out,
+  detail_out): Result {
+    store64(len_out, 0);
+    var a = _sl_scratch_new();
+    if (a == 0) { return _sl_api_fail(detail_out, "hoosh OCR", "out of memory"); }
+    var ft, req = _sl_ocr_fit(a, c.model, data, n, cap, fx_out, fy_out, detail_out);
+    if (is_err_result(ft) == 1) {
+        _sl_scratch_free(a);
+        return Err(req);
+    }
+    var len = str_len(req);
+    store64(len_out, len);
+    var t, v = _sl_http_call("POST", url, 0, str_data(req), len, c.timeout_ms, _SL_MAX_API_RESPONSE_BYTES,
+      "hoosh OCR failed", "hoosh OCR", rp, detail_out);
+    _sl_scratch_free(a);
+    if (is_err_result(t) == 1) { return Err(v); }
+    return Ok(0);
+}
+
 # Extracts the text in an image through hoosh's vision models (Rust: HooshClient::ocr; D2's chat-completions
-# retarget, L8's downscale). Ok(*SlOcrResult, is_stub 0) or Err(SL_ERR_API).
+# retarget, the image fitted under hoosh's limit). `c` 0 is a client that there was no memory for. Ok(*SlOcrResult,
+# is_stub 0) or Err(SL_ERR_API).
 fn SlHooshClient_ocr(c: *SlHooshClient, data, n, detail_out = 0): Result {
+    if (c == 0) { return _sl_api_fail(detail_out, "hoosh OCR", "out of memory"); }
     if (c.model == 0) {
-        var why = "no model is set: HooshConfig.model must name a vision model on an OpenAI-compatible provider";
+        var why = "no model is set: HooshConfig.model must name a vision model";
         return _sl_api_fail(detail_out, "hoosh OCR", why);
     }
     var segs = vec_new();
@@ -737,21 +812,33 @@ fn SlHooshClient_ocr(c: *SlHooshClient, data, n, detail_out = 0): Result {
     vec_push(segs, "completions");
     var ut, url = _sl_endpoint_url(c.endpoint, segs, detail_out);
     if (is_err_result(ut) == 1) { return Err(url); }
-    var a = _sl_scratch_new();
-    if (a == 0) { return _sl_api_fail(detail_out, "hoosh OCR", "out of memory"); }
     var fx: f64 = 1.0;
     var fy: f64 = 1.0;
-    var ft, req = _sl_ocr_fit(a, c.model, data, n, &fx, &fy, detail_out);
-    if (is_err_result(ft) == 1) {
-        _sl_scratch_free(a);
-        return Err(req);
-    }
     var resp: SlHttpResponse = SlHttpResponse { 0, 0, 0 };
     var rp: *SlHttpResponse = _sl_as_resp(&resp);
-    var t, v = _sl_http_call("POST", str_data(url), 0, str_data(req), str_len(req), c.timeout_ms,
-        _SL_MAX_API_RESPONSE_BYTES, "hoosh OCR failed", "hoosh OCR", rp, detail_out);
-    _sl_scratch_free(a);
-    if (is_err_result(t) == 1) { return Err(v); }
+    var len = 0;
+    var why1 = 0;
+    var t, v = _sl_ocr_ask(c, str_data(url), data, n, _SL_HOOSH_MAX_REQUEST, &fx, &fy, rp, &len, &why1);
+    # A smaller limit than 8 MiB shows as a 413, or as a connection that broke: a hoosh before 2.13.2 answers from the
+    # request's head and closes with the body unread, which resets the connection while the body is still being sent.
+    if (len > _SL_HOOSH_SMALL_REQUEST && (rp.status == 413 || rp.status == -SANDHI_ERR_CONNECT)) {
+        var answered = is_ok(t);
+        fl_free(rp.body);   # 0 when the call failed
+        var len2 = 0;
+        var why2 = 0;
+        var t2, v2 = _sl_ocr_ask(c, str_data(url), data, n, _SL_HOOSH_SMALL_REQUEST, &fx, &fy, rp, &len2, &why2);
+        # A broken connection does not say that the size was the cause. When the image cannot be made smaller, it is
+        # the broken connection that is told.
+        if (answered == 1 || len2 > 0) {
+            t = t2;
+            v = v2;
+            why1 = why2;
+        }
+    }
+    if (is_err_result(t) == 1) {
+        if (detail_out != 0) { store64(detail_out, why1); }
+        return Err(v);
+    }
     var st, sv = _sl_http_check_status(rp, "hoosh OCR", detail_out);
     if (is_err_result(st) == 1) {
         fl_free(rp.body);
@@ -760,6 +847,7 @@ fn SlHooshClient_ocr(c: *SlHooshClient, data, n, detail_out = 0): Result {
     var b = _sl_scratch_new();
     var root = _sl_json_parse_a(b, rp.body, rp.len);
     fl_free(rp.body);
+    if (b == 0) { return _sl_api_fail(detail_out, "hoosh OCR", "out of memory"); }
     var content = _sl_chat_content(root);
     if (content == 0) {
         _sl_scratch_free(b);

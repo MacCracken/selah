@@ -457,6 +457,71 @@ fn _t_rfc3339_now(): i64 {
     return 0;
 }
 
+# Cyrius-only: chrono's to_rfc3339 form, and the writer's bump-heap use.
+fn _t_rfc3339_offset_form(): i64 {
+    test_group("rfc3339 with +00:00");
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "at ");
+    _sl_rfc3339_fmt_offset(sb, 1700000000, 120000000);
+    assert(_t_str_is(str_builder_build(sb), "at 2023-11-14T22:13:20.120+00:00") == 1, "the fraction, then the offset");
+    var sb2 = str_builder_new();
+    _sl_rfc3339_fmt_offset(sb2, 253402300800, 0);
+    str_builder_putc(sb2, 32);
+    _sl_rfc3339_fmt_offset(sb2, 1483228799, 1000000000);
+    assert(_t_str_is(str_builder_build(sb2), "+10000-01-01T00:00:00+00:00 2016-12-31T23:59:60+00:00") == 1,
+      "a year past 9999, a leap second");
+    return 0;
+}
+
+# The writer's text for an instant, or "refused" when it returns -1 (with nothing appended).
+fn _t_rfc3339_of(secs, nanos): Str {
+    var sb = str_builder_new();
+    if (_sl_rfc3339_fmt(sb, secs, nanos) != 0) {
+        assert(str_len(str_builder_build(sb)) == 0, "nothing appended");
+        return str_from("refused");
+    }
+    return str_builder_build(sb);
+}
+
+# Cyrius-only: nanoseconds from 10^9 to 1_999_999_999 are a leap second in second 59, and carry into the next second
+# elsewhere; more is refused.
+fn _t_rfc3339_carry(): i64 {
+    test_group("rfc3339: a second's worth of nanoseconds and more");
+    assert(_t_str_is(_t_rfc3339_of(1700000000, 1500000000), "2023-11-14T22:13:21.500Z") == 1, "carried");
+    assert(_t_str_is(_t_rfc3339_of(1700000038, 1000000000), "2023-11-14T22:13:59Z") == 1, "carried into second 59");
+    assert(_t_str_is(_t_rfc3339_of(1700000039, 1500000000), "2023-11-14T22:13:60.500Z") == 1, "a leap second");
+    assert(_t_str_is(_t_rfc3339_of(1700000039, 999999999), "2023-11-14T22:13:59.999999999Z") == 1, "not one yet");
+    assert(_t_str_is(_t_rfc3339_of(-1, 1000000000), "1969-12-31T23:59:60Z") == 1, "second 59 before 1970");
+    assert(_t_str_is(_t_rfc3339_of(-60, 1000000000), "1969-12-31T23:59:01Z") == 1, "second 0 before 1970");
+    assert(_t_str_is(_t_rfc3339_of(1700000000, 1999999999), "2023-11-14T22:13:21.999999999Z") == 1, "the most");
+    assert(_t_str_is(_t_rfc3339_of(1700000000, 2000000000), "refused") == 1, "2 * 10^9");
+    # From second 58 a carry would reach second 59, where what is left over passes for a leap second.
+    assert(_t_str_is(_t_rfc3339_of(1700000038, 2000000000), "refused") == 1, "2 * 10^9 in second 58");
+    assert(_t_str_is(_t_rfc3339_of(1700000038, 2999999999), "refused") == 1, "nearly 3 * 10^9 in second 58");
+    assert(_t_str_is(_t_rfc3339_of(-2, 2500000000), "refused") == 1, "second 58 before 1970");
+    assert(_t_str_is(_t_rfc3339_of(1700000000, -1), "refused") == 1, "below 0");
+    var sb = str_builder_new();
+    _sl_rfc3339_fmt_offset(sb, 1700000000, 1500000000);
+    assert(_t_str_is(str_builder_build(sb), "2023-11-14T22:13:21.500+00:00") == 1, "with the offset too");
+    # Refused, or no memory at any of its allocations: -1, and nothing appended.
+    var sb2 = str_builder_new();
+    assert(_sl_rfc3339_fmt_offset(sb2, 1700000000, 2000000000) == -1, "refused with the offset too");
+    assert(_sl_rfc3339_fmt_offset(sb2, 1700000038, 2000000000) == -1, "and in second 58");
+    var none = 0;
+    var k = 0;
+    var r = -1;
+    while (r != 0 && k < 9) {
+        fl_fail_after(k);
+        r = _sl_rfc3339_fmt_offset(sb2, 1700000000, 0);
+        fl_fail_after(-1);
+        if (r == -1) { none = none + 1; }
+        k = k + 1;
+    }
+    assert(r == 0 && none == k - 1 && none > 1, "no memory");
+    assert(_t_str_is(str_builder_build(sb2), "2023-11-14T22:13:20+00:00") == 1, "only the one that was written");
+    return 0;
+}
+
 # A plain JSON string writer, byte by byte (the shape _sl_json_str had before M6), to check the word-at-a-time one.
 fn _t_json_ref(sb, p, n): i64 {
     str_builder_putc(sb, 34);
@@ -625,6 +690,156 @@ fn _t_screenshot_fields(): i64 {
     return 0;
 }
 
+# The JSON document `doc` read and written back as serde_json's Display writes a Value; an empty Str when it is
+# refused.
+fn _t_value_text(doc): Str {
+    var v = _sl_json_parse(doc, strlen(doc));
+    if (v == 0) { return str_from(""); }
+    var sb = str_builder_new();
+    _sl_json_value_fmt(sb, v);
+    return str_builder_build(sb);
+}
+
+# The f64 that JSON number `doc` is read as into an f64 field, or -1.0 when it is refused.
+fn _t_as_f64(doc): f64 {
+    var d: f64 = -1.0;
+    _sl_json_as_f64(_sl_json_parse(doc, strlen(doc)), &d);
+    return d;
+}
+
+# Cyrius-only: numbers past i64, a member's infinity, the keys' order, and what is not a document.
+fn _t_json_reader(): i64 {
+    test_group("the JSON reader and Value's Display");
+    assert(_t_str_is(_t_value_text("9223372036854775807"), "9223372036854775807") == 1, "i64::MAX");
+    assert(_t_str_is(_t_value_text("9223372036854775808"), "9223372036854775808") == 1, "2^63 stays an integer");
+    assert(_t_str_is(_t_value_text("18446744073709551615"), "18446744073709551615") == 1, "u64::MAX");
+    assert(_t_str_is(_t_value_text("18446744073709551616"), "1.8446744073709552e+19") == 1, "2^64 is a float");
+    assert(_t_str_is(_t_value_text("-9223372036854775808"), "-9223372036854775808") == 1, "i64::MIN");
+    assert(_t_str_is(_t_value_text("-9223372036854775809"), "-9.223372036854776e+18") == 1, "below it, a float");
+    assert(_t_str_is(_t_value_text("[-0, 0]"), "[-0.0,0]") == 1, "-0 is a float");
+    assert(_t_str_is(_t_value_text("{\"b\":1,\"\":2,\"aa\":{\"z\":[],\"y\":null},\"a\":true}"),
+        "{\"\":2,\"a\":true,\"aa\":{\"y\":null,\"z\":[]},\"b\":1}") == 1, "keys in byte order");
+    var two = _sl_json_parse("{\"b\":1,\"a\":2}", 13);
+    var tb = str_builder_new();
+    var served = 0;
+    while (served < 2) {
+        fl_fail_after(served);
+        var tr = _sl_json_value_fmt(tb, two);
+        fl_fail_after(-1);
+        assert(tr == -1 && str_len(str_builder_build(tb)) == 0, "no memory to sort the keys: nothing is written");
+        served = served + 1;
+    }
+    var big: f64 = 18446744073709551615.0;
+    var half: f64 = 9223372036854775808.0;
+    assert(_t_as_f64("18446744073709551615") == big && _t_as_f64("9223372036854775808") == half, "u64 into an f64");
+    var none: f64 = -1.0;
+    assert(_t_as_f64("1e400") == none && _t_as_f64("\"1\"") == none, "no infinity, no string");
+    var past = _sl_json_parse("9223372036854775808", 19);
+    assert(_sl_json_as_uint(past, 9223372036854775807) == -1, "2^63 is past the port's sizes");
+    var v = _sl_json_parse("{\"skipped\":1e400,\"n\":7}", 23);
+    assert(_sl_json_as_uint(_sl_json_member(v, "n"), 4294967295) == 7, "an infinity in a member nobody reads");
+    assert(_sl_json_parse("{\"a\":1,\"a\":2}", 13) == 0, "a repeated key");
+    assert(_sl_json_parse("\xef\xbb\xbf1", 4) == 0 && _sl_json_parse("\xc2\xa01", 3) == 0, "a BOM, a no-break space");
+    assert(_sl_json_parse("\"\xff\"", 3) == 0 && _sl_json_parse("\"\x01\"", 3) == 0, "not UTF-8, a raw control");
+    assert(_sl_json_parse("1 2", 3) == 0 && _sl_json_parse("", 0) == 0 && _sl_json_parse("1", -1) == 0, "one document");
+    return 0;
+}
+
+# Cyrius-only: the scratch allocator zeroes what it hands out, keeps contents across a realloc, gives an outgrown big
+# block back, and returns every chunk.
+fn _t_scratch(): i64 {
+    test_group("the scratch allocator");
+    var dirty = fl_alloc(65536 + 16);
+    memset(dirty, 255, 65536 + 16);
+    fl_free(dirty);
+    var a = _sl_scratch_new();
+    var p = alloc_via(a, 24);
+    var q = alloc_via(a, 1);
+    assert(load64(p) == 0 && load64(p + 8) == 0 && load64(p + 16) == 0 && load64(q) == 0, "small blocks are zeroed");
+    assert(q == p + 24 && (p & 7) == 0, "8-aligned, one after the other");
+    assert(alloc_via(a, 0) == 0 && alloc_via(a, -1) == 0, "no size");
+    var b = fl_alloc(40000);
+    memset(b, 255, 40000);
+    fl_free(b);
+    var g = alloc_via(a, 40000);
+    assert(load64(g) == 0 && load64(g + 39992) == 0, "a big block is zeroed");
+    memset(g, 7, 40000);
+    var other = alloc_via(a, 20000);
+    store8(other, 9);
+    var g2 = realloc_via(a, g, 40000, 80000);
+    assert(g2 != g && load8(g2) == 7 && load8(g2 + 39999) == 7 && load8(g2 + 40000) == 0, "contents, then zeros");
+    assert(load64(a + 80) == 2, "the outgrown block is no longer the arena's");
+    var again = fl_alloc(40000);
+    assert(again == g, "it went back to the freelist");
+    fl_free(again);
+    assert(load8(other) == 9, "the other big block is untouched");
+    var g3 = realloc_via(a, g2, 80000, 100);
+    assert(load8(g3) == 7 && load8(g3 + 99) == 7 && load64(a + 80) == 1, "to a small block");
+    store64(p, 42);
+    var p2 = realloc_via(a, p, 24, 48);
+    assert(load64(p2) == 42 && load64(p) == 42, "a small one keeps its old block");
+    var chunk = load64(a + 64);
+    var i = 0;
+    while (i < 40) {
+        store8(alloc_via(a, 16000), 1);
+        i = i + 1;
+    }
+    var last = load64(a + 40);
+    assert(last != chunk, "a second chunk");
+    reset_via(a);
+    assert(alloc_via(a, 24) == p && load64(p) == 0, "a reset rewinds to the first chunk, zeroed again");
+    assert(load64(a + 80) == 0, "and frees the big blocks");
+    _sl_scratch_free(a);
+    var r = fl_alloc(65536 + 16);
+    var r2 = fl_alloc(40000);
+    assert(r2 == g || r2 == b, "a freed arena's blocks are the freelist's");
+    fl_free(r);
+    fl_free(r2);
+    return 0;
+}
+
+# Cyrius-only: bytes on the bump heap for a hundred decodes of base64 stay flat (the result is the freelist's).
+fn _t_base64_decode_memory(): i64 {
+    test_group("decode_image_data keeps nothing on the bump heap");
+    var n = 0;
+    var warm = 0;
+    var t, v = selah_decode_image_data("aGVsbG8gd29ybGQ=", 16, &n);
+    assert(is_ok(t) == 1 && n == 11 && memeq(v, "hello world", 12) == 1, "decoded, NUL after it");
+    selah_bytes_free(v);
+    warm = alloc_used();
+    var i = 0;
+    while (i < 100) {
+        var t2, v2 = selah_decode_image_data("aGVsbG8gd29ybGQ=", 16, &n);
+        if (is_ok(t2) == 1) { selah_bytes_free(v2); }
+        i = i + 1;
+    }
+    assert(alloc_used() == warm, "no growth");
+    # Nor on the freelist: three small blocks come back as they were before a hundred decodes.
+    var x1 = fl_alloc(16);
+    var x2 = fl_alloc(16);
+    var x3 = fl_alloc(16);
+    fl_free(x1);
+    fl_free(x2);
+    fl_free(x3);
+    i = 0;
+    while (i < 100) {
+        var t4, v4 = selah_decode_image_data("aGVsbG8gd29ybGQ=", 16, &n);
+        if (is_ok(t4) == 1) { selah_bytes_free(v4); }
+        i = i + 1;
+    }
+    var y1 = fl_alloc(16);
+    var y2 = fl_alloc(16);
+    var y3 = fl_alloc(16);
+    assert(y1 + y2 + y3 == x1 + x2 + x3 && (y1 ^ y2 ^ y3) == (x1 ^ x2 ^ x3), "nor on the freelist");
+    fl_free(y1);
+    fl_free(y2);
+    fl_free(y3);
+    var t3, v3 = selah_decode_image_data("", 0, &n);
+    assert(is_ok(t3) == 1 && v3 != 0 && n == 0, "nothing decodes to nothing");
+    selah_bytes_free(v3);
+    return 0;
+}
+
 # Runs the suite; the exit code is the failure count, clamped.
 fn main(): i64 {
     alloc_init();
@@ -672,6 +887,11 @@ fn main(): i64 {
     _t_doctests();
     _t_uuid_v4();
     _t_rfc3339_now();
+    _t_rfc3339_offset_form();
+    _t_rfc3339_carry();
+    _t_json_reader();
+    _t_scratch();
+    _t_base64_decode_memory();
     return assert_summary();
 }
 

@@ -5,46 +5,33 @@
 > to, is [`selah-port-plan.md`](selah-port-plan.md). The Rust crate's roadmap through 0.30.0 is in git history and
 > `rust-old/`; its open items are carried into the versions below.
 
-## 1.0.x — upstream fixes, picked up as they land
+## Upstream fixes, picked up as they land
 
-Patch releases: each item retires a workaround or a limit when the named issue lands upstream, with no API change.
-Every issue is filed in its own repository, with selah's measurement.
+Each item retires a workaround or a limit when the named fix lands upstream. Every issue is filed in its own
+repository, with selah's measurement, unless the item says otherwise.
 
 - [x] **1.0.2:** a bundle without the HTTP client, for soorat's screenshot profile
-  (`docs/development/issues/2026-12-03-a-bundle-without-the-http-client.md`): `dist/selah-core.cyr`, `[lib.core]`
-- [ ] sigil: six byte buffers declared as i64 slots, 78,400 B of every sandhi unit's static data (filed from soorat,
-  `sigil/docs/development/issues/2026-12-03-byte-buffers-declared-as-i64-slots.md`). The full bundle's compile on a
-  consumer's leaves would fall from about 177 KB to about 99 KB, under the advisory
+  (`docs/development/issues/archived/2026-12-03-a-bundle-without-the-http-client.md`): `dist/selah-core.cyr`,
+  `[lib.core]`
+- [x] **1.1.0:** everything below was fixed upstream by cyrius 6.7.24 and its libraries, and is taken up:
+  - sigil: byte buffers declared as i64 slots. The full bundle's compile on a consumer's leaves holds 166,952 B of
+    static data (177,088 B before), not the 99 KB this item expected, because ganita grew at the same time (below)
+  - bote: the stdio line limit (L23), 4 MiB now
+  - sandhi: the over-cap answer named (L22), and `total_ms` bounding a blocked read (L10)
+  - bayan: base64 with an allocator (L19), and the JSON parser's speed (L21)
+  - sankoch: inflate (part of L18), and the table reset of each compression (L20)
+  - hoosh: images to every provider, and an 8 MiB body limit (L8)
+  - cyrius: the freelist's reuse of large blocks (L24), a spawn that feeds stdin (L3), the RFC 3339 writer (L5), a
+    bounded heap for the history list (L4), a shortest float printer (L1), and the `#derive(Serialize)` defects (L2;
+    the hand-written codecs stay, because the derived reader accepts what serde refuses)
+- [x] **1.1.0:** a public encoder for raw RGBA pixels, for soorat's screenshots
+  (`docs/development/issues/archived/2026-11-15-public-raw-rgba-encoders.md`): `selah_encode_rgba`
+- [ ] chitra: PNG decode speed (L18, `chitra/docs/development/issues/2026-11-14-decode-throughput-is-about-20x-rust-image.md`)
+- [ ] ranga: a bundle without ganita. selah calls only ranga's `blend_row`, but the bundle includes ganita, and since
+  ganita 1.5.1 that is 53,152 B of tables in every compile, the core bundle's included. Not filed yet
+- [ ] majra: a Windows (PE) build, without which the MCP bundle has none
 
-- [ ] bote: a setter for the stdio line limit (L23,
-  `bote/docs/development/issues/2026-11-14-stdio-line-limit-has-no-setter.md`). selah sets 4 MiB, and ADR 0002 #25's
-  limit of about 1,950 annotations a call goes
-- [ ] sandhi: the response cap grown as data arrives, and an over-cap answer named (L22,
-  `sandhi/docs/development/issues/2026-11-14-buffered-client-reserves-the-whole-response-cap.md`). The body limit
-  stops carrying 64 KiB of head room, and "too large" gets its own message
-- [ ] sandhi: `total_ms` bounding a blocked read (L10,
-  `sandhi/docs/development/issues/2026-11-11-total-ms-does-not-bound-a-blocked-first-read.md`)
-- [ ] bayan: base64 with an allocator (L19, `bayan/docs/development/issues/2026-11-14-base64-decode-has-no-allocator-form.md`).
-  `selah_decode_image_data` stops copying, and the MCP server stops growing with each base64 decode
-- [ ] bayan: JSON parse throughput (L21, `bayan/docs/development/issues/2026-11-14-json-value-parse-is-15-to-25-ns-per-byte.md`),
-  two thirds of reading a history line
-- [ ] sankoch: PNG decode speed, now mostly its inflate (L18,
-  `sankoch/docs/development/issues/2026-11-14-inflate-is-most-of-a-png-decode.md`)
-- [ ] sankoch: the per-call LZ77 table reset (L20,
-  `sankoch/docs/development/issues/2026-11-14-every-compress-call-pays-110-us-to-reset-the-lz77-tables.md`), about
-  half of a small PNG encode
-- [ ] cyrius: freelist reuse of blocks over 4 KiB (L24,
-  `cyrius/docs/development/issues/2026-11-11-freelist-maps-every-block-over-4k.md`). The scratch arenas' spare chunk
-  goes
-- [ ] cyrius: a spawn that feeds stdin (L3, `cyrius/docs/development/issues/2026-11-14-process-has-no-spawn-that-feeds-stdin.md`),
-  which replaces `src/spawn.cyr`
-- [ ] cyrius: RFC 3339 with fractions and offsets in `lib/chrono.cyr` (L5,
-  `cyrius/docs/development/issues/2026-11-14-chrono-rfc3339-has-no-fraction-or-offset.md`), which replaces most of
-  `src/rfc3339.cyr`
-- [ ] cyrius: a stable sort (L4), a shortest float printer (L1), and `#derive(Serialize)` fixed and byte-identical to
-  serde_json (L2), which retire the local versions in `history`, `fmtf` and `json`
-
-## 1.1.0 — the selah-side items, unblocked now
+## 1.2.0 — the selah-side items, unblocked now
 
 - [ ] **CMYK and YCCK JPEG.** chitra 1.4.0's `chitra_jpeg_decode_cmyk` returns the samples and the Adobe transform;
   selah converts them to RGB, approximate unless the file carries an ICC profile, measured against the CMYK
@@ -54,18 +41,18 @@ Every issue is filed in its own repository, with selah's measurement.
 - [ ] **MCP: optional path confinement** to an allowed root directory (Rust roadmap)
 - [ ] **MCP: a per-call rendering work budget** for `selah_annotate` (Rust roadmap)
 
-## 1.2.0 — the live services
+## 1.3.0 — the live services
 
 - [ ] **Capture against a live daimon** once its `/v1/screen/*` routes ship (L9,
   `daimon/docs/development/issues/2026-11-14-selah-screen-capture-routes.md`). If daimon's contract differs from
   Rust's, retarget `CaptureClient` under an ADR 0002 row
-- [ ] **OCR on more providers** once hoosh translates image parts beyond OpenAI-compatible models (L8,
-  `hoosh/docs/development/issues/2026-11-14-selah-vision-image-parts-reach-only-openai-shaped-providers.md`); relax
-  the downscale if the 1 MiB cap moves
+- [ ] **OCR checked on real providers.** hoosh passes images to Anthropic, Gemini and Ollama models since 2.13.2, as
+  well as to OpenAI-compatible ones, and selah asks within its 8 MiB limit since 1.1.0 (L8, closed). Neither has been
+  run against a real provider
 - [ ] **Redaction that sees the pixels**: map OCR bounding boxes to PII matches, so `selah_redact` redacts text
   rendered in the image instead of failing closed (Rust roadmap)
 
-## 1.3.0 — WebP, and retiring the oracle
+## 1.4.0 — WebP, and retiring the oracle
 
 - [ ] **WebP decode and encode** (ADR 0002 #1), in selah or a sibling codec package; the Rust oracle covers it
   (`image` decodes lossy and lossless, encodes lossless)
@@ -88,4 +75,4 @@ Carried from the Rust roadmap (0.25–0.26); each needs a service API that does 
 - [ ] t-ron as MCP security middleware
 
 Dropped from the Rust roadmap: "adopt ranga for format I/O" (chitra decodes and selah encodes; the encoders' home is
-the 1.3.0 item above).
+the 1.4.0 item above).

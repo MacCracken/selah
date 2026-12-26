@@ -1,26 +1,28 @@
 # mcp.tcyr — rust-old/src/mcp.rs's tests, ported (port plan M6). The handlers are called directly through
 # _sl_mcp_run, as Rust's tests call tool_* (bypassing bote's schema check), and the dispatcher through bote's
 # codec_process_message. test_run_async_inside_current_thread_runtime has no counterpart: the port has no async
-# runtime to nest. Cyrius-only: the stdio transport end to end (bote's 128 KiB line, L23), the
+# runtime to nest. Cyrius-only: the stdio transport end to end (selah's 4 MiB line), the
 # hoosh engine through a mock, serverInfo, and chrono's strict RFC 3339 reading.
 # tests/mcp/test.cyml prepends bote for this directory.
 
 include "tests/selah_src.cyr"
 include "tests/support.cyr"
 include "tests/mock_http.cyr"
+include "tests/mcp/rmtree.cyr"
 include "src/mcp.cyr"
 
+# The temp directories made so far (NUL-terminated paths); _t_dirs_removed takes them away again.
 var _t_dirs = 0;
 
 # A new temp directory (NUL-terminated).
 fn _t_dir(): i64 {
-    _t_dirs = _t_dirs + 1;
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "/tmp/selah_mcp_test_");
     str_builder_add_int(sb, sys_getpid());
     str_builder_putc(sb, 95);
-    str_builder_add_int(sb, _t_dirs);
+    str_builder_add_int(sb, vec_len(_t_dirs) + 1);
     var d = str_data(str_builder_build(sb));
+    vec_push(_t_dirs, d);
     sys_mkdir(d, 448);
     return d;
 }
@@ -646,8 +648,8 @@ fn _t_write_fd(fd, data, n): i64 {
     return w;
 }
 
-# A selah_annotate request on one line with `count` annotations.
-fn _t_annotate_line(id, img, count): i64 {
+# A selah_annotate request on one line with `count` annotations, each with `pad` bytes of text (0 for none).
+fn _t_annotate_line(id, img, count, pad): i64 {
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "{\"jsonrpc\":\"2.0\",\"id\":");
     str_builder_add_int(sb, id);
@@ -658,7 +660,17 @@ fn _t_annotate_line(id, img, count): i64 {
     var i = 0;
     while (i < count) {
         if (i > 0) { str_builder_putc(sb, 44); }
-        str_builder_add_cstr(sb, "{\"kind\":\"rectangle\",\"position\":{\"x\":1,\"y\":1,\"width\":2,\"height\":2}}");
+        str_builder_add_cstr(sb, "{\"kind\":\"rectangle\",\"position\":{\"x\":1,\"y\":1,\"width\":2,\"height\":2}");
+        if (pad > 0) {
+            str_builder_add_cstr(sb, ",\"text\":\"");
+            var k = 0;
+            while (k < pad) {
+                str_builder_putc(sb, 116);
+                k = k + 1;
+            }
+            str_builder_putc(sb, 34);
+        }
+        str_builder_putc(sb, 125);
         i = i + 1;
     }
     str_builder_add_cstr(sb, "]}}}\n");
@@ -666,7 +678,7 @@ fn _t_annotate_line(id, img, count): i64 {
 }
 
 fn _t_stdio_end_to_end(): i64 {
-    test_group("the stdio transport, end to end (bote's 128 KiB line)");
+    test_group("the stdio transport, end to end (a line of up to 4 MiB)");
     var dir = _t_dir();
     var img = _t_path(dir, "in.png");
     _t_write_png(img, 4, 4);
@@ -679,16 +691,21 @@ fn _t_stdio_end_to_end(): i64 {
         sys_close(load32(&ip + 4));
         sys_close(load32(&op));
         var d = selah_mcp_dispatcher("http://127.0.0.1:9", 0);
-        _stdio_serve(d, load32(&ip), load32(&op + 4));
+        sys_dup2(load32(&ip), 0);
+        sys_dup2(load32(&op + 4), 1);
+        _sl_mcp_stdio(d);
         sys_exit(0);
     }
     sys_close(load32(&ip));
     sys_close(load32(&op + 4));
-    # 1,300 bare rectangles (87,261 bytes with this path) fit bote's 131,072-byte line; 2,000 (134,161) do not.
-    var small = _t_annotate_line(7, img, 1300);
-    var big = _t_annotate_line(8, img, 2000);
+    # 2,000 bare rectangles are past bote's own 131,072-byte line. The 10,000 the tool takes, with 300 bytes of text
+    # each, are near the 4 MiB line; one annotation with 4 MiB of text is past it.
+    var small = _t_annotate_line(7, img, 2000, 0);
+    var full = _t_annotate_line(8, img, 10000, 300);
+    var over = _t_annotate_line(9, img, 1, 4194304);
     _t_write_fd(load32(&ip + 4), str_data(small), str_len(small));
-    _t_write_fd(load32(&ip + 4), str_data(big), str_len(big));
+    _t_write_fd(load32(&ip + 4), str_data(full), str_len(full));
+    _t_write_fd(load32(&ip + 4), str_data(over), str_len(over));
     sys_close(load32(&ip + 4));
     var buf = fl_alloc(65536);
     var got = 0;
@@ -701,15 +718,32 @@ fn _t_stdio_end_to_end(): i64 {
     var st: u8[8];
     sys_waitpid(pid, &st, 0);
     var out = str_from(buf);
-    assert(str_len(small) < 131072 && str_len(big) > 131072, "the two sizes straddle the line");
-    assert(_t_str_has(out, "\\\"annotation_count\\\":1300") == 1, "the request under the line is answered");
-    assert(_t_str_has(out, "\\\"annotation_count\\\":2000") == 0, "the one over it is not run (UPSTREAM L23)");
+    assert(str_len(small) > 131072 && str_len(full) > 3700000 && str_len(full) < 4194304, "the sizes");
+    assert(_t_str_has(out, "\\\"annotation_count\\\":2000") == 1, "past bote's own limit");
+    assert(_t_str_has(out, "\\\"annotation_count\\\":10000") == 1, "every annotation the tool takes, with text");
+    assert(_t_str_has(out, "\\\"annotation_count\\\":1,") == 0 && _t_str_has(out, "line too long") == 1,
+      "a line past 4 MiB is refused");
+    return 0;
+}
+
+fn _t_dirs_removed(): i64 {
+    test_group("the temp directories are removed");
+    var left = 0;
+    var i = 0;
+    while (i < vec_len(_t_dirs)) {
+        var d = vec_get(_t_dirs, i);
+        _rm_tree(d);
+        if (file_exists(d) == 1) { left = left + 1; }
+        i = i + 1;
+    }
+    assert(i > 0 && left == 0, "none is left");
     return 0;
 }
 
 # Runs the suite; the exit code is the failure count, clamped.
 fn main(): i64 {
     alloc_init();
+    _t_dirs = vec_new();
     _t_registry_has_five_tools();
     _t_dispatcher_tools_list();
     _t_read_only_tools_annotated();
@@ -747,6 +781,7 @@ fn main(): i64 {
     _t_rfc3339_strict();
     _t_hoosh_engine();
     _t_stdio_end_to_end();
+    _t_dirs_removed();
     return assert_summary();
 }
 

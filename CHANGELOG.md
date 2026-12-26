@@ -6,12 +6,141 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+
+Cyrius 6.7.24 and the libraries released for it, and a public encoder for raw pixels. Most of what selah had worked
+around or filed with cyrius, sandhi, bayan, sankoch, bote and hoosh is fixed there, so those workarounds are gone, and
+several limits with them. **selah now needs cyrius 6.7.23 or newer**: the three bundles' tests pass at 6.7.23, and at
+6.7.22 the bundle cannot be resolved (`lib/float_text.cyr` is missing).
+
+### Added
+
+- **`selah_encode_rgba(rgba, w, h, fmt, quality, len_out, detail_out = 0): Result`** (`src/codec.cyr`) encodes RGBA8
+  pixels that are in no file, a renderer's frame, as PNG, JPEG or BMP. Requested by soorat for its screenshots
+  (`docs/development/issues/archived/2026-11-15-public-raw-rgba-encoders.md`, resolved).
+  - Ok holds the bytes (`selah_bytes_free`), with their count in `len_out`. `quality` is JPEG's, held to 1..100;
+    selah's other functions encode at 75.
+  - WebP and an unknown format are `SL_ERR_UNSUPPORTED_FORMAT`. No pixels, a side below 1, a JPEG side over 65,535,
+    more pixels than the format's writer takes, and a refused allocation are `SL_ERR_ANNOTATION`, each with its reason.
+  - It is in all three bundles, `dist/selah-core.cyr` included.
+
+### Changed
+
+- **An MCP request over stdio can be 4 MiB long** (it was 131,072 bytes, about 1,950 bare rectangles in one
+  `selah_annotate` call). The 10,000 annotations the tool accepts fit, at up to about 400 bytes each. A longer line is
+  still refused with `-32700 parse error: line too long`. This is `selah_run_server`'s limit; a server built on
+  `selah_mcp_dispatcher` has its own transport's (ADR 0002 #25).
+- **OCR sends hoosh a larger image.** hoosh takes a request of 8 MiB since 2.13.2, so an image is re-encoded or
+  shrunk only when its request is over that (1 MiB before).
+  - An older hoosh still works. When a request over 1 MiB gets a 413, or its connection breaks, hoosh is asked once
+    more with the image fitted under 1 MiB. hoosh before 2.13.2 refuses such a request before it has read it, so its
+    client usually sees the connection break, not the 413.
+  - A PNG of 2,630,444 bytes was read three times out of three through hoosh 2.13.1 and through hoosh 3.0.2, each with
+    a stand-in for the model's provider. No real provider's model has been asked (ADR 0002 #6).
+  - hoosh 2.13.2 also passes images to Anthropic, Gemini and Ollama models.
+- **An answer over the size limit is told as one.** An answer whose declared length is more than 64 KiB over the limit
+  gets the usual `response too large (N bytes, limit M)`, and one that passes the limit by as much without declaring a
+  length gets `response too large (over M bytes)`. Both were reported as a malformed answer (ADR 0002 #22).
+- **An integer from 2^63 to 2^64 − 1 keeps its digits** in the `invalid redaction target` message, as in Rust's; it was
+  shown as the nearest double.
+- **JSON with a raw control character inside a string is refused**, a line break in a model's OCR answer for one, as
+  JSON requires and serde_json does. 1.0.2 accepted it.
+- **A history entry whose nanoseconds are outside 0 to 1,999,999,999 is refused** by `SlHistoryStore_record`, with
+  `failed to serialize history entry: …`. 1.0.2 wrote a wrong time for it.
+- **The clipboard's failure texts** (ADR 0002 #23). `wl-copy` and `xclip` are run by the stdlib's `exec_feed`.
+  - A tool that crashes is reported by its signal, without ` (core dumped)`.
+  - When the pipes or the process for a tool cannot be had, the text is `it could not be started`, without the system's
+    reason. A file on `PATH` that the system cannot run is still told as `exit status: 127`.
+  - A tool is looked for only in the absolute directories of `PATH`, and nowhere when `PATH` is unset.
+  - A deadline that the host sets with `proc_set_timeout_ms` applies, as `clipboard tool failed: timed out`.
+
+### Fixed
+
+- **`SlHooshClient_ocr` when memory runs out.** The image, the request and the answer are on the freelist, and an
+  allocation refused there could end the process, crash it, or leave a piece out of the request. The call fails with
+  an error now, `out of memory` where the allocation was selah's own. `SlDaimonClient_register_agent` could be sent
+  without its API key in the same way. A client or a configuration that there is no memory for is 0, and a call through
+  such a client says `out of memory`. `tests/daimon.tcyr` refuses the freelist allocations of whole calls one after
+  another, with a short and a 20,000-byte model name.
+- **A PNG of pixels that do not compress was refused** with `failed to encode image: out of memory or out of range`. Of
+  square images with noise in all four channels, 1.0.2 encoded every size up to 64 × 64 pixels and refused every one
+  from 65 × 65 to 400 × 400, and 512 × 512 and 1,000 × 1,000. The buffer has the size that sankoch asks for now: 1.1.0
+  encodes all of them, and `tests/codec.tcyr` encodes 512 × 512 pixels of such noise and reads them back.
+- **The OCR prompt could be overwritten.** It was built once on the heap and kept in a global, so a program that
+  scopes selah's calls with `alloc_push` and `alloc_pop` sent other data in its place on the next call. It is a string
+  constant now.
+- **Decoding base64 no longer grows the process.** Each decoded image stayed in memory until the program ended, which
+  mattered for the MCP server's captures. It is on the freelist now (bayan 1.11.2's `_a` form).
+- **The LICENSE notice** now says version 3 of the License only, as the manifest and the README always did.
+- **The tests clean up behind them.** A run that passed left 16 folders of the MCP tests and a PNG of the core bundle's
+  test in `/tmp`.
+
+### Performance
+
+The fastest of five runs, 1.0.2 (cyrius 6.7.18) and 1.1.0 (cyrius 6.7.24) alternating on a busy machine. Every bench,
+and Rust's figures, are in [docs/benchmarks-rust-v-cyrius.md](docs/benchmarks-rust-v-cyrius.md); none is slower.
+
+| Bench | 1.0.2 | 1.1.0 |
+|---|---|---|
+| `encode_png_512` | 55.4 ms | 21.7 ms |
+| `decode_png_512` | 18.2 ms | 9.94 ms |
+| `encode_jpeg_512` | 32.4 ms | 24.1 ms |
+| `decode_jpeg_512` | 17.3 ms | 12.2 ms |
+| `render_to_image_64x64` | 1.18 ms | 0.36 ms |
+| `history_list_1000` | 8.77 ms | 4.22 ms |
+| `capture_parse_1mb` | 18.9 ms | 2.49 ms |
+| `mcp_annotate_8x8_stdio` | 315 µs | 120 µs |
+
+Most of it comes from the compiler, sankoch and bayan. In selah itself the PNG filter now works on eight bytes at a
+time and writes the same bytes. For one 256 × 256 frame, the filter takes 3.8 ms where it took 9.6 ms, and the whole
+PNG 20.2 ms where it took 45.7 ms; both pairs have the compiler's gain in them.
+
+### Dependencies
+
+- cyrius 6.7.18 → 6.7.24; chitra 1.4.1 → 1.4.2, ranga 2.4.0 → 2.5.0, and for the MCP bundle bote 3.8.15 → 3.9.0. If
+  you take `dist/selah-mcp.cyr`, move your own `[deps.bote]` tag to 3.9.0: the bundle calls a function that is new
+  there.
+- **The core bundle's static data rose from 68,504 B to 122,184 B**, 8,888 B under the compiler's advisory. ranga
+  includes ganita, and ganita 1.5.1's tables for correctly rounded functions take 53,152 B. selah uses none of them; a
+  ranga bundle without ganita would take them out again. The full bundle's fell from 177,088 B to 166,952 B, because
+  sigil's buffers shrank by more than that.
+- Two stdlib modules are new in the bundles' sidecars: `float_text` and `heap`.
+
+### Removed
+
+- `src/spawn.cyr`, and selah's own float printer, RFC 3339 writer, JSON number pre-pass, history heap and spare arena
+  chunk: the stdlib has each now. They were private.
+- The deadlines per read and per write that selah set beside the one for the whole call: sandhi's `total_ms` bounds a
+  blocked read since 1.14.0.
+
+### Not in this release
+
+- WebP is still refused, and so is CMYK JPEG; the CMYK conversion moves to 1.2.0 on the
+  [roadmap](docs/development/roadmap.md), whose later versions move up by one as well.
+- Capture still has no live daimon to talk to: daimon has no `/v1/screen/*` routes.
+- The MCP bundle does not build for Windows, because majra does not.
+
+### Verified
+
+- **The CI steps pass at 6.7.24.** 18 test units, 1,005 assertions (797 in 1.0.2), also with `--bounds`; the golden
+  corpus's 48,095 rows give the counts they gave in 1.0.2.
+- **The three targets.** `parity.tcyr`, `selah.tcyr` and `core_bundle.tcyr` print identical output on x86_64 ELF,
+  aarch64 (qemu) and x86_64 PE (wine), and the MCP suites on x86_64 and aarch64. `capture.tcyr` passes on x86_64 and
+  aarch64; under wine 12 of its 84 checks fail (10 of 64 in 1.0.2), all of them the clipboard's, which run `/bin/sh`.
+- **CI's installer** is downloaded first and then run, with retries. Piped into `sh`, a failed download passed for a
+  finished install.
+
+### Docs
+
+- CONTRIBUTING.md and SECURITY.md describe the Cyrius library; they still named the Rust crate's files and `make
+  check`.
+
 ## [1.0.2] - 2026-12-03
 
 A core bundle without the network clients, for consumers that annotate, redact, encode or copy to the clipboard but
 never call daimon or hoosh. Requested by soorat, whose screenshot profile could not take selah: the full bundle's
 static data is over the compiler's 128 KiB advisory in any including compile
-(`docs/development/issues/2026-12-03-a-bundle-without-the-http-client.md`, resolved). No API changed.
+(`docs/development/issues/archived/2026-12-03-a-bundle-without-the-http-client.md`, resolved). No API changed.
 
 ### Added
 

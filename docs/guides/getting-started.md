@@ -2,12 +2,12 @@
 
 ## Depend on it
 
-In your project's `cyrius.cyml`:
+selah needs cyrius 6.7.23 or newer. In your project's `cyrius.cyml`:
 
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.0.2"
+tag = "1.1.0"
 modules = ["dist/selah.cyr"]
 ```
 
@@ -16,7 +16,8 @@ manifest names). Include nothing by hand: the manifest's modules are prepended t
 
 Without the daimon and hoosh clients (capture over HTTP, OCR), take `dist/selah-core.cyr` instead. It holds everything
 else, including annotation, redaction, the codecs, PII detection, the history and the clipboard. It has no sandhi, so
-your compile carries no TLS stack and stays well under the compiler's 128 KiB static-data advisory.
+your compile carries no TLS stack. A compile of it alone holds 122,184 B of static data, 8,888 B under the compiler's
+advisory.
 
 ## A first program
 
@@ -46,11 +47,12 @@ sys_exit_group(r);
 ```
 
 Every fallible function returns a `Result` with an `SL_ERR_*` code, and its message through the optional last
-argument; `selah_error_display` prints both. The README's example (tested in `tests/selah.tcyr`) adds PII detection.
+argument; `selah_error_display` prints both. If you have pixels and no file (a renderer's frame), `selah_encode_rgba`
+writes them as PNG, JPEG or BMP. The README's example (tested in `tests/selah.tcyr`) adds PII detection.
 
 ## The MCP server
 
-Take `dist/selah-mcp.cyr` instead of `dist/selah.cyr`, declare bote 3.8.15 beside it, and call
+Take `dist/selah-mcp.cyr` instead of `dist/selah.cyr`, declare bote 3.9.0 beside it, and call
 `selah_run_server("http://localhost:8090")`: the five tools over stdio. [`../mcp-tools.md`](../mcp-tools.md)
 describes them.
 

@@ -37,7 +37,7 @@ fn _sl_as_region(p): *SlCaptureRegion {
 # ── the client ───────────────────────────────────────────────────────────────────────
 
 # A client for daimon at `base_url` (every trailing `/` dropped), with Rust's 30 s timeout and agent id "selah".
-# 0 when out of memory.
+# 0 when out of memory; a capture through it, or a list of monitors, then says so.
 #must_use
 fn SlCaptureClient_new(base_url): *SlCaptureClient {
     return SlCaptureClient_with_timeout(base_url, _SL_CAPTURE_TIMEOUT_MS);
@@ -236,6 +236,7 @@ fn _sl_capture_from_body(p, n, detail_out = 0): Result {
 
 # POSTs a capture request and reads the answer (Rust: post_capture). Ok(*SlCaptureResponse) or Err(SL_ERR_API).
 fn _sl_post_capture(c: *SlCaptureClient, spec, monitor, format, detail_out): Result {
+    if (c == 0) { return _sl_api_fail(detail_out, "daimon capture", "out of memory"); }
     var ub = str_builder_new();
     str_builder_add_cstr(ub, c.base_url);
     str_builder_add_cstr(ub, "/v1/screen/capture");
@@ -345,6 +346,7 @@ fn SlCaptureClient_capture_monitor(c: *SlCaptureClient, monitor_id, format, deta
 # The monitors daimon reports (Rust: list_monitors). Ok(vec of *SlMonitor, each freed with SlMonitor_free) or
 # Err(SL_ERR_API).
 fn SlCaptureClient_list_monitors(c: *SlCaptureClient, detail_out = 0): Result {
+    if (c == 0) { return _sl_api_fail(detail_out, "daimon monitors", "out of memory"); }
     var ub = str_builder_new();
     str_builder_add_cstr(ub, c.base_url);
     str_builder_add_cstr(ub, "/v1/screen/monitors");

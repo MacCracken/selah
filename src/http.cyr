@@ -1,14 +1,14 @@
 # http.cyr — the HTTP layer over sandhi: requests with deadlines and capped bodies, status checks, endpoint URLs
 # (Rust: rust-old/src/http.rs and daimon.rs's endpoint_url).
 #
-# Port plan M5, D6 (blocking), D10 (memory), L10.
-#   - Every request runs in a scratch allocator (scratch.cyr): sandhi reserves the whole response cap up front, and
-#     on the bump heap that would stay with the process. The body is copied to the freelist and the rest freed.
-#   - Every request sets `read_ms` and `write_ms` beside `total_ms` (L10: `total_ms` alone does not bound a blocked
-#     read), and `connect_ms` (Rust's 10 s connect timeout, never past the total).
-#   - UPSTREAM(L22): sandhi's buffer covers the head as well as the body, so the cap is the body limit plus 64 KiB.
-#     A body over the limit is refused with Rust's "too large" text; a response past the buffer is sandhi's PROTOCOL
-#     error, which does not say whether it was malformed, cut short or too large (ADR 0002 #22).
+# Port plan M5, D6 (blocking), D10 (memory).
+#   - Every request runs in a scratch allocator (scratch.cyr): on the bump heap, sandhi's response would stay with the
+#     process. The body is copied to the freelist and the rest freed.
+#   - Every request sets `total_ms`, which bounds the lookup, the connect, each write and each read, and `connect_ms`
+#     (Rust's 10 s connect timeout, never past the total).
+#   - sandhi's cap covers the head as well as the body, so it is the body limit plus the largest head sandhi takes. A
+#     body over the limit is refused with Rust's "too large" text, from its declared length before it is read when the
+#     response is past sandhi's cap (ADR 0002 #22).
 #   - A non-2xx status is SL_ERR_API with Rust's text: `<context> <code> <reason>: <body>`, the body's first 513
 #     bytes decoded lossily (U+FFFD for each maximal invalid subpart, as Rust's from_utf8_lossy), cut to 512 bytes on
 #     a character boundary, `…` when anything was cut.
@@ -18,7 +18,8 @@ const _SL_MAX_ERROR_BODY = 512;
 const _SL_MAX_CAPTURE_RESPONSE_BYTES = 268435456;
 const _SL_MAX_API_RESPONSE_BYTES = 16777216;
 const _SL_CONNECT_TIMEOUT_MS = 10000;
-const _SL_HTTP_HEADROOM = 65536;
+# The largest response head sandhi takes; its response cap counts it.
+const _SL_HTTP_HEAD_MAX = 65536;
 
 # A response: the status code, and the body on the freelist (NUL-terminated; free it with fl_free) with its length.
 struct SlHttpResponse { status: i64; body: i64; len: i64; }
@@ -202,6 +203,38 @@ fn _sl_http_too_large(detail_out, context, len, max): Result {
     return _sl_fail(SL_ERR_API, detail_out, str_builder_build(sb));
 }
 
+# As _sl_http_too_large for a body whose length the response did not declare: "<context>: response too large (over
+# <limit> bytes)".
+fn _sl_http_past_limit(detail_out, context, max): Result {
+    if (detail_out == 0) { return Err(SL_ERR_API); }
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, context);
+    str_builder_add_cstr(sb, ": response too large (over ");
+    str_builder_add_int(sb, max);
+    str_builder_add_cstr(sb, " bytes)");
+    return _sl_fail(SL_ERR_API, detail_out, str_builder_build(sb));
+}
+
+# What sandhi's message for a failed request says about its size: the Content-Length a response past sandhi's cap
+# declared, 0 when it declared none, or -1 when the failure is not one of size. sandhi reports such a response as
+# PROTOCOL, the kind a malformed one gets, and only its message tells them apart.
+#must_use
+fn _sl_http_cap_len(msg): i64 {
+    if (msg == 0) { return -1; }
+    var n = strlen(msg);
+    var over = "http: the response exceeds max_response_bytes";
+    if (n >= strlen(over) && memeq(msg, over, strlen(over)) == 1) { return 0; }
+    var decl = "http: the response declares Content-Length ";
+    var i = strlen(decl);
+    if (n < i || memeq(msg, decl, i) == 0) { return -1; }
+    var v = 0;
+    while (i < n && load8(msg + i) >= 48 && load8(msg + i) <= 57) {
+        v = v * 10 + load8(msg + i) - 48;
+        i = i + 1;
+    }
+    return v;
+}
+
 # Err(SL_ERR_API): "<context>: invalid response: <why>" (Rust: http::read_json's JSON refusal).
 fn _sl_http_invalid(detail_out, context, why): Result {
     if (detail_out == 0) { return Err(SL_ERR_API); }
@@ -227,17 +260,65 @@ fn _sl_sandhi_err_text(kind): i64 {
     if (kind == SANDHI_ERR_CONNECT) { return "the connection failed"; }
     if (kind == SANDHI_ERR_TLS) { return "the TLS handshake failed"; }
     if (kind == SANDHI_ERR_TIMEOUT) { return "timed out"; }
-    if (kind == SANDHI_ERR_PROTOCOL) { return "the response was malformed, cut short, or larger than the limit"; }
+    if (kind == SANDHI_ERR_PROTOCOL) { return "the response was malformed or cut short"; }
     if (kind == SANDHI_ERR_DISCOVERY) { return "the host name did not resolve"; }
     if (kind == SANDHI_ERR_INTERNAL) { return "out of memory"; }
     return "the request failed";
 }
 
+# The NUL-terminated `x` and `y` joined in allocator `a`, NUL-terminated, or 0 when out of memory.
+#must_use
+fn _sl_http_text(a, x, y): i64 {
+    var n = strlen(x);
+    var m = strlen(y);
+    var p = alloc_via(a, n + m + 1);
+    if (p == 0) { return 0; }
+    memcpy(p, x, n);
+    memcpy(p + n, y, m + 1);
+    return p;
+}
+
+# The headers of a request, in allocator `a`: selah's User-Agent, Content-Type application/json when `has_body` is 1,
+# Accept, and `Authorization: Bearer <api_key>` when `api_key` is non-zero. 0 when out of memory: a request is not sent
+# without one of them.
+#must_use
+fn _sl_http_headers(a, api_key, has_body): i64 {
+    var h = sandhi_headers_new_a(a);
+    if (h == 0) { return 0; }
+    # sandhi answers -2 when it is out of memory, and for a value of 0: a text that could not be joined. For a key that
+    # no header can hold it answers -1, and the request goes without it.
+    if (sandhi_headers_set_a(a, h, "User-Agent", _sl_http_text(a, "selah/", SL_VERSION)) == -2) { return 0; }
+    if (has_body == 1 && sandhi_headers_set_a(a, h, "Content-Type", "application/json") == -2) { return 0; }
+    if (sandhi_headers_set_a(a, h, "Accept", "*/*") == -2) { return 0; }
+    if (api_key == 0) { return h; }
+    if (sandhi_headers_set_a(a, h, "Authorization", _sl_http_text(a, "Bearer ", api_key)) == -2) { return 0; }
+    return h;
+}
+
+# Sends one request, with everything it needs in allocator `a`: sandhi's response, or 0 when out of memory, which
+# sandhi's own functions read as a response of the kind SANDHI_ERR_INTERNAL. The arguments are _sl_http_call's.
+#must_use
+fn _sl_http_send(a, method, url, api_key, body, blen, timeout_ms, limit): i64 {
+    var h = _sl_http_headers(a, api_key, blen > 0);
+    var opts = sandhi_http_options_new_a(a);
+    if (h == 0 || opts == 0) { return 0; }
+    sandhi_http_options_max_response_bytes(opts, limit + _SL_HTTP_HEAD_MAX);
+    var cms = _SL_CONNECT_TIMEOUT_MS;
+    if (timeout_ms < cms) { cms = timeout_ms; }
+    sandhi_http_options_connect_ms(opts, cms);
+    sandhi_http_options_total_ms(opts, timeout_ms);
+    if (blen > 0 || streq(method, "POST") == 1) {
+        return sandhi_http_post_opts_a(a, url, h, body, blen, opts);
+    }
+    return sandhi_http_get_opts_a(a, url, h, opts);
+}
+
 # One request (method "GET" or "POST"): `body` p[0..blen) is sent as JSON when blen > 0 (Content-Type
-# application/json); `api_key`, when non-zero, as `Authorization: Bearer <key>`. Every deadline is `timeout_ms`, the
-# connect at most 10 s. A body over `limit` is refused. On success the response is stored at `out` (its body freed
-# by the caller with fl_free) and the status is not yet checked. Failures are SL_ERR_API: "<sendctx>: <why>", or
-# Rust's too-large text under `context`.
+# application/json); `api_key`, when non-zero, as `Authorization: Bearer <key>`. The whole request has `timeout_ms`,
+# the connect at most 10 s of it. A body over `limit` is refused. On success the response is stored at `out` (its
+# body freed by the caller with fl_free) and the status is not yet checked. Failures are SL_ERR_API:
+# "<sendctx>: <why>", or the too-large text under `context`; `out.status` is then minus sandhi's error kind when the
+# exchange failed, the response's own when there was no memory for its body, and 0 otherwise.
 fn _sl_http_call(method, url, api_key, body, blen, timeout_ms, limit, sendctx, context, out: *SlHttpResponse,
     detail_out = 0): Result {
     out.status = 0;
@@ -245,38 +326,14 @@ fn _sl_http_call(method, url, api_key, body, blen, timeout_ms, limit, sendctx, c
     out.len = 0;
     var a = _sl_scratch_new();
     if (a == 0) { return _sl_api_fail(detail_out, sendctx, "out of memory"); }
-    var h = sandhi_headers_new_a(a);
-    var ua = str_builder_new_a(a);
-    str_builder_add_cstr_a(a, ua, "selah/");
-    str_builder_add_cstr_a(a, ua, SL_VERSION);
-    var uas = str_builder_build_a(a, ua);
-    sandhi_headers_set_a(a, h, "User-Agent", str_data(uas));
-    if (blen > 0) { sandhi_headers_set_a(a, h, "Content-Type", "application/json"); }
-    sandhi_headers_set_a(a, h, "Accept", "*/*");
-    if (api_key != 0) {
-        var ab = str_builder_new_a(a);
-        str_builder_add_cstr_a(a, ab, "Bearer ");
-        str_builder_add_cstr_a(a, ab, api_key);
-        var auth = str_builder_build_a(a, ab);
-        sandhi_headers_set_a(a, h, "Authorization", str_data(auth));
-    }
-    var opts = sandhi_http_options_new_a(a);
-    sandhi_http_options_max_response_bytes(opts, limit + _SL_HTTP_HEADROOM);
-    var cms = _SL_CONNECT_TIMEOUT_MS;
-    if (timeout_ms < cms) { cms = timeout_ms; }
-    sandhi_http_options_connect_ms(opts, cms);
-    sandhi_http_options_read_ms(opts, timeout_ms);
-    sandhi_http_options_write_ms(opts, timeout_ms);
-    sandhi_http_options_total_ms(opts, timeout_ms);
-    var r = 0;
-    if (blen > 0 || streq(method, "POST") == 1) {
-        r = sandhi_http_post_opts_a(a, url, h, body, blen, opts);
-    } else {
-        r = sandhi_http_get_opts_a(a, url, h, opts);
-    }
+    var r = _sl_http_send(a, method, url, api_key, body, blen, timeout_ms, limit);
     var kind = sandhi_http_err_kind(r);
     if (kind != SANDHI_OK) {
+        out.status = 0 - kind;
+        var decl = _sl_http_cap_len(sandhi_http_err_message(r));
         _sl_scratch_free(a);
+        if (decl > 0) { return _sl_http_too_large(detail_out, context, decl, limit); }
+        if (decl == 0) { return _sl_http_past_limit(detail_out, context, limit); }
         return _sl_api_fail(detail_out, sendctx, _sl_sandhi_err_text(kind));
     }
     var n = sandhi_http_body_len(r);

@@ -8,7 +8,7 @@
 #   - Readers don't lock: a rewrite is an atomic rename and an append is one write, so a reader sees a consistent
 #     file, at worst with a torn last line, which it skips.
 #   - record terminates a torn last line before appending, so the new entry is not glued onto it and lost.
-#   - list keeps only the `limit` newest entries in memory, in a heap keyed on (timestamp, line number) (L4): newest
+#   - list keeps only the `limit` newest entries in memory, in a heap keyed on (timestamp, line number): newest
 #     first, equal timestamps in file order. Each line is parsed in a scratch allocator, reset per line.
 #   - delete rewrites the file atomically (fsutil) and keeps every line it cannot read, byte for byte.
 # Paths are NUL-terminated strings. The history file is 0600 and the default directory 0700.
@@ -92,14 +92,15 @@ fn SlHistoryEntry_free(e: *SlHistoryEntry): i64 {
     return 0;
 }
 
-# Appends serde's JSON for the entry, on one line: {"id":…,"path":…,"timestamp":…,"source":…,"width":…,…}.
+# Appends serde's JSON for the entry, on one line: {"id":…,"path":…,"timestamp":…,"source":…,"width":…,…}. Returns 0,
+# or -1 when the nanoseconds are not 0..=1_999_999_999: the timestamp is then empty.
 fn SlHistoryEntry_to_json(e: *SlHistoryEntry, sb): i64 {
     str_builder_add_cstr(sb, "{\"id\":\"");
     _sl_uuid_fmt(sb, e, 1);
     str_builder_add_cstr(sb, "\",\"path\":");
     _sl_json_str_s(sb, e.path);
     str_builder_add_cstr(sb, ",\"timestamp\":\"");
-    _sl_rfc3339_fmt(sb, e.secs, e.nanos);
+    var written = _sl_rfc3339_fmt(sb, e.secs, e.nanos);
     str_builder_add_cstr(sb, "\",\"source\":");
     _sl_json_str_s(sb, e.source);
     str_builder_add_cstr(sb, ",\"width\":");
@@ -109,7 +110,7 @@ fn SlHistoryEntry_to_json(e: *SlHistoryEntry, sb): i64 {
     str_builder_add_cstr(sb, ",\"format\":");
     _sl_json_str_s(sb, e.format);
     str_builder_putc(sb, 125);
-    return 0;
+    return written;
 }
 
 # Err(SL_ERR_SERDE) with "history entry: <what>".
@@ -306,10 +307,14 @@ fn _sl_write_all(fd, data, n): i64 {
 }
 
 # Records an entry: its line appended under the lock, after a newline when the file's last line is torn (Rust:
-# HistoryStore::record). Ok(0) or Err(SL_ERR_IO).
+# HistoryStore::record). Ok(0), Err(SL_ERR_IO), or Err(SL_ERR_CAPTURE_FAILED) for a timestamp that cannot be written:
+# readers would skip its line, and the entry would be lost.
 fn SlHistoryStore_record(s: *SlHistoryStore, e: *SlHistoryEntry, detail_out = 0): Result {
     var sb = str_builder_new();
-    SlHistoryEntry_to_json(e, sb);
+    if (SlHistoryEntry_to_json(e, sb) != 0) {
+        return _sl_fail_cstr(SL_ERR_CAPTURE_FAILED, detail_out,
+            "failed to serialize history entry: the timestamp cannot be written (nanoseconds are 0 to 1999999999)");
+    }
     str_builder_putc(sb, 10);
     var line = str_builder_build(sb);
     var lt, lfd = _sl_history_lock(s, detail_out);
@@ -466,110 +471,36 @@ fn _sl_trim_ascii(p, n): (i64, i64) {
 
 # ── list ─────────────────────────────────────────────────────────────────────────────
 
-# A bounded min-heap of entries keyed on (timestamp, line number), the "worst" at the root: the oldest timestamp,
-# and among equal timestamps the later line. Four i64 slots per item: secs, nanos, line number, entry.
-struct SlTopN { items: i64; n: i64; cap: i64; }
+# list's heap is lib/heap.cyr's, four i64 slots an item: secs, nanos, line number, entry.
+const _SL_RANK_SIZE = 32;
 
+# heap.cyr's comparator over two items: the one dropped first orders first, the older timestamp, and among equal
+# timestamps the later line.
 #must_use
-fn _sl_as_topn(p): *SlTopN {
-    return p;
+fn _sl_rank_cmp(ctx, a, b): i64 {
+    if (load64(a) != load64(b)) {
+        if (load64(a) < load64(b)) { return -1; }
+        return 1;
+    }
+    if (load64(a + 8) != load64(b + 8)) {
+        if (load64(a + 8) < load64(b + 8)) { return -1; }
+        return 1;
+    }
+    return load64(b + 16) - load64(a + 16);
 }
 
-# 1 when item i ranks below item j (it is dropped first).
-#must_use
-fn _sl_topn_less(h: *SlTopN, i, j): i64 {
-    var a = h.items + i * 32;
-    var b = h.items + j * 32;
-    var xs = load64(a);
-    var ys = load64(b);
-    if (xs != ys) {
-        if (xs < ys) { return 1; }
-        return 0;
-    }
-    var xn = load64(a + 8);
-    var yn = load64(b + 8);
-    if (xn != yn) {
-        if (xn < yn) { return 1; }
-        return 0;
-    }
-    if (load64(a + 16) > load64(b + 16)) { return 1; }
-    return 0;
+# Takes the lowest-ranked item off the heap and returns its entry.
+fn _sl_rank_pop(h): i64 {
+    var it: i64[4];
+    heap_pop_into(h, &it);
+    return it[3];
 }
 
-fn _sl_topn_swap(h: *SlTopN, i, j): i64 {
-    var a = h.items + i * 32;
-    var b = h.items + j * 32;
-    var k = 0;
-    while (k < 32) {
-        var t = load64(a + k);
-        store64(a + k, load64(b + k));
-        store64(b + k, t);
-        k = k + 8;
-    }
-    return 0;
-}
-
-fn _sl_topn_down(h: *SlTopN, i0): i64 {
-    var i = i0;
-    while (1 == 1) {
-        var l = i * 2 + 1;
-        if (l >= h.n) { return 0; }
-        var m = l;
-        if (l + 1 < h.n && _sl_topn_less(h, l + 1, l) == 1) { m = l + 1; }
-        if (_sl_topn_less(h, m, i) == 0) { return 0; }
-        _sl_topn_swap(h, i, m);
-        i = m;
-    }
-    return 0;
-}
-
-# Pushes an entry. 0, or -12 when out of memory (the entry is then freed).
-fn _sl_topn_push(h: *SlTopN, e: *SlHistoryEntry, seq): i64 {
-    if (h.n == h.cap) {
-        var cap = h.cap * 2;
-        if (cap < 16) { cap = 16; }
-        var nb = fl_alloc(cap * 32);
-        if (nb == 0) {
-            SlHistoryEntry_free(e);
-            return -12;
-        }
-        if (h.items != 0) {
-            memcpy(nb, h.items, h.n * 32);
-            fl_free(h.items);
-        }
-        h.items = nb;
-        h.cap = cap;
-    }
-    var it = h.items + h.n * 32;
-    store64(it, e.secs);
-    store64(it + 8, e.nanos);
-    store64(it + 16, seq);
-    store64(it + 24, e);
-    var i = h.n;
-    h.n = h.n + 1;
-    while (i > 0) {
-        var parent = (i - 1) / 2;
-        if (_sl_topn_less(h, i, parent) == 0) { break; }
-        _sl_topn_swap(h, i, parent);
-        i = parent;
-    }
-    return 0;
-}
-
-# Removes the lowest-ranked item and returns its entry.
-fn _sl_topn_pop(h: *SlTopN): i64 {
-    var e = load64(h.items + 24);
-    h.n = h.n - 1;
-    if (h.n > 0) {
-        _sl_topn_swap(h, 0, h.n);
-        _sl_topn_down(h, 0);
-    }
-    return e;
-}
-
-fn _sl_topn_free(h: *SlTopN): i64 {
-    while (h.n > 0) { SlHistoryEntry_free(_sl_topn_pop(h)); }
-    if (h.items != 0) { fl_free(h.items); }
+# Frees the heap and every entry in it.
+fn _sl_rank_free(h): i64 {
+    if (h == 0) { return 0; }
+    while (heap_len(h) > 0) { SlHistoryEntry_free(_sl_rank_pop(h)); }
+    heap_free(h);
     return 0;
 }
 
@@ -585,7 +516,7 @@ fn SlHistoryStore_list(s: *SlHistoryStore, limit, since = 0, detail_out = 0): Re
     if (rd == 0) { return Ok(out); }
     var r: *SlLines = _sl_as_lines(rd);
     var a = _sl_scratch_new();
-    var h: *SlTopN = _sl_as_topn(fl_calloc(sizeof(SlTopN)));
+    var h = heap_new_sized_a(fl_allocator(), _SL_RANK_SIZE, &_sl_rank_cmp, 0);
     var seq = 0;
     var skipped = 0;
     var err = 0;
@@ -614,19 +545,22 @@ fn SlHistoryStore_list(s: *SlHistoryStore, limit, since = 0, detail_out = 0): Re
                 continue;
             }
         }
-        if (_sl_topn_push(h, en, seq) < 0) {
+        var it: i64[4];
+        it[0] = en.secs;
+        it[1] = en.nanos;
+        it[2] = seq;
+        it[3] = e;
+        if (heap_push_at(h, &it) < 0) {
+            SlHistoryEntry_free(en);
             err = -12;
             break;
         }
-        if (limit > 0 && h.n > limit) { SlHistoryEntry_free(_sl_topn_pop(h)); }
+        if (limit > 0 && heap_len(h) > limit) { SlHistoryEntry_free(_sl_rank_pop(h)); }
     }
     _sl_lines_close(r);
     _sl_scratch_free(a);
     if (err < 0) {
-        if (h != 0) {
-            _sl_topn_free(h);
-            fl_free(h);
-        }
+        _sl_rank_free(h);
         return _sl_io_errno(detail_out, err);
     }
     if (skipped > 0) {
@@ -635,7 +569,7 @@ fn SlHistoryStore_list(s: *SlHistoryStore, limit, since = 0, detail_out = 0): Re
         _sl_log_kv(SK_WARN, "skipped malformed history lines", "skipped", str_data(str_builder_build(sb)));
     }
     # Popping yields the lowest rank first: fill from the back so the newest comes first.
-    var cnt = h.n;
+    var cnt = heap_len(h);
     var i = 0;
     while (i < cnt) {
         vec_push(out, 0);
@@ -643,11 +577,10 @@ fn SlHistoryStore_list(s: *SlHistoryStore, limit, since = 0, detail_out = 0): Re
     }
     var j = cnt - 1;
     while (j >= 0) {
-        vec_set(out, j, _sl_topn_pop(h));
+        vec_set(out, j, _sl_rank_pop(h));
         j = j - 1;
     }
-    _sl_topn_free(h);
-    fl_free(h);
+    _sl_rank_free(h);
     return Ok(out);
 }
 

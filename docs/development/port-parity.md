@@ -471,3 +471,26 @@ the maintainer's call, so both rows stayed on the known-defect list until it was
 The harness output is identical on x86_64 ELF, aarch64 (qemu) and x86_64 PE (wine) (§10's targets), and the MCP
 harness gives 106 ok and 4 accepted on aarch64, as on x86_64.
 
+## 12. 1.1.0 (2026-12-24): cyrius 6.7.24 and its libraries
+
+The corpus is unchanged, and so is every count: the 11 modules of `tests/parity.tcyr` give what §11 lists, 0 failed,
+with identical output on x86_64 ELF, aarch64 (qemu) and x86_64 PE (wine). `mcp` gives 106 ok, 4 accepted on x86_64 and
+aarch64.
+
+What selah had written itself is now the stdlib's, each part held to the rows that pinned selah's own:
+
+| Was selah's | Now | Held by |
+|---|---|---|
+| the shortest float printer (L1) | `lib/float_text.cyr` | `fmtf`, 24,060 rows |
+| the RFC 3339 writer (L5) | `lib/chrono.cyr`'s `rfc3339_fmt` | `rfc3339`, `history_json`; and equal to the old writer on 1,000,000 pseudo-random instants, in both forms selah writes |
+| the token pre-pass over JSON numbers | bayan 1.11.7's number forms | `history_line`, `capture_http`, `ocr_answer`, `region` |
+| the history list's heap (L4) | `lib/heap.cyr` | `history_list`, `history_get` |
+| the clipboard's spawn (L3) | `exec_feed` | `exit_status`, and `tests/capture.tcyr` |
+
+**`1e400`.** bayan refuses a document with a number past the double range by default. serde_json refuses it only in a
+member it reads, and Rust's rows say so (`"huge":1e400` in a history line: the line is read, because no field has that
+name). selah asks bayan to keep such a number as an infinity, and its own getters refuse it where they read it. Two
+`system` rows fail without that option.
+
+**Integers.** bayan 1.11.7 keeps an integer from 2^63 to 2^64 − 1 as an unsigned value. The one text in which selah
+shows such a number, the `invalid redaction target` message, now has its digits, as serde_json prints them.

@@ -2,7 +2,8 @@
 # and the clipboard. No HTTP, so it is in the core bundle (`[lib.core]`, dist/selah-core.cyr) as well as the full one;
 # capture.cyr holds the daimon client.
 #
-# Port plan M5. What changed, each in ADR 0002: save_to_file writes atomically, 0600, without an fsync (#18).
+# Port plan M5. What changed, each in ADR 0002: save_to_file writes atomically, 0600, without an fsync (#18); the
+# clipboard tool's input is fed from one poll loop, and its failures are told by its exit (#23).
 
 enum SlSessionType {
     SL_SESSION_WAYLAND = 0;
@@ -133,22 +134,23 @@ fn _sl_signal_name(n): i64 {
     return 0;
 }
 
-# Appends Rust's Display of a Unix ExitStatus: "exit status: N", or "signal: N (SIGNAME)" with " (core dumped)".
-fn _sl_exit_status_fmt(sb, sp: *SlSpawn): i64 {
-    if (sp.signal == 0) {
+# Appends Rust's Display of a Unix ExitStatus: "exit status: N" for an exit code, or, when `signal` is not 0,
+# "signal: N (SIGNAME)", with " (core dumped)" when `core` is 1.
+fn _sl_exit_status_fmt(sb, code, signal, core): i64 {
+    if (signal == 0) {
         str_builder_add_cstr(sb, "exit status: ");
-        str_builder_add_int(sb, sp.code);
+        str_builder_add_int(sb, code);
         return 0;
     }
     str_builder_add_cstr(sb, "signal: ");
-    str_builder_add_int(sb, sp.signal);
-    var name = _sl_signal_name(sp.signal);
+    str_builder_add_int(sb, signal);
+    var name = _sl_signal_name(signal);
     if (name != 0) {
         str_builder_add_cstr(sb, " (");
         str_builder_add_cstr(sb, name);
         str_builder_putc(sb, 41);
     }
-    if (sp.core == 1) { str_builder_add_cstr(sb, " (core dumped)"); }
+    if (core == 1) { str_builder_add_cstr(sb, " (core dumped)"); }
     return 0;
 }
 
@@ -178,76 +180,87 @@ fn _sl_capture_fail(detail_out, a, b): Result {
     return _sl_fail(SL_ERR_CAPTURE_FAILED, detail_out, str_builder_build(sb));
 }
 
-# Copies data[0..n) to the system clipboard (Rust: CaptureClient::copy_to_clipboard): `wl-copy --type <mime>` under
-# Wayland, `xclip -selection clipboard -t <mime>` under X11, the MIME type sniffed from the data. Ok(0) or
-# Err(SL_ERR_CAPTURE_FAILED) with Rust's texts.
-fn SlCaptureClient_copy_to_clipboard(data, n, detail_out = 0): Result {
-    var session = selah_detect_session_type();
-    var mime = _sl_guess_mime(data, n);
-    _sl_log_kv(SK_DEBUG, "copying to clipboard", "mime", mime);
-    var argv: i64[7];
-    var tool = 0;
-    if (session == SL_SESSION_WAYLAND) {
-        tool = "wl-copy (is wl-clipboard installed?)";
-        argv[0] = "wl-copy";
-        argv[1] = "--type";
-        argv[2] = mime;
-        argv[3] = 0;
-    } else {
-        tool = "xclip (is xclip installed?)";
-        argv[0] = "xclip";
-        argv[1] = "-selection";
-        argv[2] = "clipboard";
-        argv[3] = "-t";
-        argv[4] = mime;
-        argv[5] = 0;
-    }
+# How much of a clipboard tool's stderr is kept; the rest is read and dropped.
+const _SL_STDERR_KEEP = 65536;
+
+# Runs the clipboard tool `args` (a vec of NUL-terminated strings; `tool` its name in the messages) with data[0..n) on
+# its stdin, and waits for it to exit, not for the process it leaves behind to serve the selection (lib/process.cyr's
+# exec_feed). Ok(0) or Err(SL_ERR_CAPTURE_FAILED) with Rust's texts (ADR 0002 #23).
+fn _sl_clipboard_run(args, tool, data, n, detail_out): Result {
     var fb = str_builder_new();
     str_builder_add_cstr(fb, "failed to run ");
     str_builder_add_cstr(fb, tool);
     str_builder_add_cstr(fb, ": ");
     var failed_to_run = str_data(str_builder_build(fb));
-    var path = _sl_which(argv[0]);
-    if (path == 0) { return _sl_capture_fail(detail_out, failed_to_run, "No such file or directory (os error 2)"); }
-    var spb: i64[7];
-    var s: *SlSpawn = _sl_as_spawn(&spb);
-    var ok, err = _sl_spawn_feed(str_data(path), &argv, data, n, s);
-    if (ok == 0) {
-        if (s.err != 0) { fl_free(s.err); }
-        var eb = str_builder_new();
-        _sl_errno_text(eb, err);
-        var text = str_data(str_builder_build(eb));
-        if (s.ran == 0) { return _sl_capture_fail(detail_out, failed_to_run, text); }
-        return _sl_capture_fail(detail_out, "clipboard tool failed: ", text);
+    var name = vec_get(args, 0);
+    if (load8(name) != 47 && path_which(name) == 0) {
+        return _sl_capture_fail(detail_out, failed_to_run, "No such file or directory (os error 2)");
     }
-    if (s.code != 0 || s.signal != 0) {
-        if (detail_out != 0) {
-            var sb = str_builder_new();
-            str_builder_add_cstr(sb, "clipboard tool exited with ");
-            _sl_exit_status_fmt(sb, s);
-            str_builder_add_cstr(sb, ": ");
-            # Rust reads stderr with read_to_string, which keeps nothing when the bytes are not UTF-8.
-            if (_sl_utf8_valid(s.err, s.errlen) == 1) {
-                var tp, tn = _sl_trim_unicode(s.err, s.errlen);
-                _sl_sb_bytes(sb, tp, _sl_truncate(tp, tn, 1024));
-            }
-            fl_free(s.err);
-            return _sl_fail(SL_ERR_CAPTURE_FAILED, detail_out, str_builder_build(sb));
+    var err = fl_alloc(_SL_STDERR_KEEP);
+    if (err == 0) { return _sl_capture_fail(detail_out, failed_to_run, "Cannot allocate memory (os error 12)"); }
+    var errlen = 0;
+    var st: i64[2];
+    var took = exec_feed(args, data, n, err, _SL_STDERR_KEEP, &errlen, &st);
+    if (took < 0) {
+        fl_free(err);
+        return _sl_capture_fail(detail_out, failed_to_run, "it could not be started");
+    }
+    if (st[0] < 0) {
+        fl_free(err);
+        if (st[0] == -2) { return _sl_capture_fail(detail_out, "clipboard tool failed: ", "timed out"); }
+        return _sl_capture_fail(detail_out, "clipboard tool failed: ", "its exit was not seen");
+    }
+    if (st[0] != 0) {
+        if (detail_out == 0) {
+            fl_free(err);
+            return Err(SL_ERR_CAPTURE_FAILED);
         }
-        fl_free(s.err);
-        return Err(SL_ERR_CAPTURE_FAILED);
-    }
-    fl_free(s.err);
-    if (s.werr != 0) {
-        var wb = str_builder_new();
-        if (s.werr == -1) {
-            str_builder_add_cstr(wb, "the tool exited before reading all of its input");
+        var sb = str_builder_new();
+        str_builder_add_cstr(sb, "clipboard tool exited with ");
+        if (st[1] == 1) {
+            _sl_exit_status_fmt(sb, 0, st[0] - 128, 0);
         } else {
-            _sl_errno_text(wb, s.werr);
+            _sl_exit_status_fmt(sb, st[0], 0, 0);
         }
-        return _sl_capture_fail(detail_out, "failed to write to clipboard tool stdin: ",
-            str_data(str_builder_build(wb)));
+        str_builder_add_cstr(sb, ": ");
+        # Rust reads stderr with read_to_string, which keeps nothing when the bytes are not UTF-8.
+        if (_sl_utf8_valid(err, errlen) == 1) {
+            var tp, tn = _sl_trim_unicode(err, errlen);
+            _sl_sb_bytes(sb, tp, _sl_truncate(tp, tn, 1024));
+        }
+        fl_free(err);
+        return _sl_fail(SL_ERR_CAPTURE_FAILED, detail_out, str_builder_build(sb));
     }
+    fl_free(err);
+    if (took < n) {
+        return _sl_capture_fail(detail_out, "failed to write to clipboard tool stdin: ",
+            "the tool exited before reading all of its input");
+    }
+    return Ok(0);
+}
+
+# Copies data[0..n) to the system clipboard (Rust: CaptureClient::copy_to_clipboard): `wl-copy --type <mime>` under
+# Wayland, `xclip -selection clipboard -t <mime>` under X11, the MIME type sniffed from the data. Ok(0) or
+# Err(SL_ERR_CAPTURE_FAILED).
+fn SlCaptureClient_copy_to_clipboard(data, n, detail_out = 0): Result {
+    var session = selah_detect_session_type();
+    var mime = _sl_guess_mime(data, n);
+    _sl_log_kv(SK_DEBUG, "copying to clipboard", "mime", mime);
+    var args = vec_new();
+    var tool = "xclip (is xclip installed?)";
+    if (session == SL_SESSION_WAYLAND) {
+        tool = "wl-copy (is wl-clipboard installed?)";
+        vec_push(args, "wl-copy");
+        vec_push(args, "--type");
+    } else {
+        vec_push(args, "xclip");
+        vec_push(args, "-selection");
+        vec_push(args, "clipboard");
+        vec_push(args, "-t");
+    }
+    vec_push(args, mime);
+    var t, v = _sl_clipboard_run(args, tool, data, n, detail_out);
+    if (is_err_result(t) == 1) { return Err(v); }
     _sl_log_kv(SK_INFO, "copied image data to clipboard", "mime", mime);
     return Ok(0);
 }

@@ -17,8 +17,8 @@
 #      refusals map to AnnotationError, except a 4-component (CMYK / YCCK) JPEG, which the format allows and chitra's
 #      RGBA entry points leave to the consumer: UnsupportedFormat (ADR 0002 #16).
 #
-# Memory: chitra decodes through `_sl_chitra_allocator()`, the freelist. Its working buffers go back before the
-# decode returns, and SlImage_free hands the pixels and chitra's record back through `chitra_image_free`.
+# Memory: chitra decodes through `fl_allocator()`, the freelist. Its working buffers go back before the decode
+# returns, and SlImage_free hands the pixels and chitra's record back through `chitra_image_free`.
 
 # Rust's MAX_IMAGE_DIMENSION: the largest width or height accepted when decoding.
 var SL_MAX_IMAGE_DIMENSION = 32768;
@@ -63,55 +63,6 @@ fn SlImage_free(img: *SlImage): i64 {
     }
     fl_free(img);
     return 0;
-}
-
-# ---------------------------------------------------------------- chitra's allocator
-#
-# chitra 1.4.0's `_via` entry points take a stdlib Allocator (lib/alloc.cyr's 40-byte vtable) for every allocation
-# of a decode. selah's is the freelist, so a long-running consumer (the MCP server) gets each image back. chitra
-# zeroes every block it takes, so `alloc_fn` need not; it never reallocates or resets.
-
-# The vtable. `_sl_chitra_allocator` writes it on every call: every value is the same each time, so two threads
-# filling it at once never leave a slot another reads in a different state.
-var _sl_chitra_vt: i64[5];
-
-# alloc_fn: a freelist block.
-fn _sl_chitra_alloc(st, size): i64 {
-    return fl_alloc(size);
-}
-
-# realloc_fn: a new block with the old contents, the old one freed (chitra never calls it).
-fn _sl_chitra_realloc(st, old, old_size, new_size): i64 {
-    var p = fl_alloc(new_size);
-    if (p == 0) { return 0; }
-    if (old != 0) {
-        var m = old_size;
-        if (new_size < m) { m = new_size; }
-        if (m > 0) { memcpy(p, old, m); }
-        fl_free(old);
-    }
-    return p;
-}
-
-# free_fn: back to the freelist.
-fn _sl_chitra_release(st, ptr): i64 {
-    return fl_free(ptr);
-}
-
-# reset_fn: nothing to rewind (chitra never calls it).
-fn _sl_chitra_reset(st): i64 {
-    return 0;
-}
-
-# The freelist as a stdlib Allocator, for chitra.
-fn _sl_chitra_allocator(): i64 {
-    var a = &_sl_chitra_vt;
-    store64(a, &_sl_chitra_alloc);
-    store64(a + 8, &_sl_chitra_realloc);
-    store64(a + 16, &_sl_chitra_release);
-    store64(a + 24, &_sl_chitra_reset);
-    store64(a + 32, 0);
-    return a;
 }
 
 # ---------------------------------------------------------------- the signature
@@ -309,12 +260,12 @@ fn _sl_decode_image_with_limits(src, n, max_dim, max_alloc, detail_out = 0): Res
     }
 
     var err = 0;
-    var ci = chitra_image_decode_budget_via(_sl_chitra_allocator(), src, n, max_alloc, &err);
+    var ci = chitra_image_decode_budget_via(fl_allocator(), src, n, max_alloc, &err);
     if (ci == 0) {
         var code = chitra_err_code(err);
         if (code == CHITRA_ERR_JPEG_COMPONENTS) {
             return _sl_fail_cstr(SL_ERR_UNSUPPORTED_FORMAT, detail_out,
-                "CMYK and YCCK JPEG are not supported (ADR 0002 #16)");
+              "CMYK and YCCK JPEG are not supported (ADR 0002 #16)");
         }
         return _sl_load_fail(SL_ERR_ANNOTATION, detail_out, chitra_err_name(code));
     }
@@ -344,20 +295,36 @@ fn _sl_decode_image(src, n, detail_out = 0): Result {
 
 # ---------------------------------------------------------------- encode
 
-# Encodes an image as `fmt` (Rust: annotate.rs `encode_image`): PNG and BMP as 8-bit RGBA, JPEG as RGB at quality 75
-# with the alpha dropped. Returns Ok(bytes) on the freelist (free them with selah_bytes_free), their length stored at
-# `len_out`; Err(UnsupportedFormat) for WebP (ADR 0002 #1), Err(AnnotationError) when the encoder fails.
-fn _sl_encode_image(img: *SlImage, fmt, len_out, detail_out = 0): Result {
+# Encodes w × h RGBA8 pixels at `rgba` (row by row from the top, no padding: w * h * 4 bytes) as `fmt`, for a caller
+# that has pixels and no file: a renderer's frame. PNG and BMP keep the alpha; JPEG drops it. `quality` is JPEG's,
+# held to 1..100 (SL_JPEG_QUALITY, 75, is what selah's other functions use), and the other formats ignore it. Returns
+# Ok(bytes) on the freelist (free them with selah_bytes_free), their length stored at `len_out`;
+# Err(SL_ERR_UNSUPPORTED_FORMAT) for WebP (ADR 0002 #1), and Err(SL_ERR_ANNOTATION), "failed to encode image: …", for
+# no pixels, a side below 1, a JPEG side over 65,535, a PNG of more than 1 GiB of pixels, a BMP of more than 4 GiB, or
+# no memory.
+fn selah_encode_rgba(rgba, w, h, fmt, quality, len_out, detail_out = 0): Result {
     store64(len_out, 0);
-    if (img == 0) { return _sl_fail_cstr(SL_ERR_ANNOTATION, detail_out, "failed to encode image: no image"); }
+    if (fmt == SL_FMT_WEBP) {
+        return _sl_fail_cstr(SL_ERR_UNSUPPORTED_FORMAT, detail_out, "WebP encoding is not supported (ADR 0002 #1)");
+    }
+    if (rgba == 0) { return _sl_fail_cstr(SL_ERR_ANNOTATION, detail_out, "failed to encode image: no pixels"); }
+    if (w < 1 || h < 1) {
+        var small = "failed to encode image: its width and height must be 1 or more";
+        return _sl_fail_cstr(SL_ERR_ANNOTATION, detail_out, small);
+    }
+    if (fmt == SL_FMT_JPEG && (w > 65535 || h > 65535)) {
+        var side = "failed to encode image: a JPEG side is at most 65535 pixels";
+        return _sl_fail_cstr(SL_ERR_ANNOTATION, detail_out, side);
+    }
+    # Past 2^30 pixels no format here can hold the image, and w * h * 4 must not overflow on the way to finding out.
+    if (w > 1073741824 / h) {
+        return _sl_fail_cstr(SL_ERR_ANNOTATION, detail_out, "failed to encode image: too many pixels");
+    }
     var out = 0;
     match fmt {
-        SL_FMT_PNG => { out = _sl_png_encode(img.pixels, img.width, img.height, len_out); }
-        SL_FMT_BMP => { out = _sl_bmp_encode(img.pixels, img.width, img.height, len_out); }
-        SL_FMT_JPEG => { out = _sl_jpeg_encode(img.pixels, img.width, img.height, SL_JPEG_QUALITY, len_out); }
-        SL_FMT_WEBP => {
-            return _sl_fail_cstr(SL_ERR_UNSUPPORTED_FORMAT, detail_out, "WebP encoding is not supported (ADR 0002 #1)");
-        }
+        SL_FMT_PNG => { out = _sl_png_encode(rgba, w, h, len_out); }
+        SL_FMT_BMP => { out = _sl_bmp_encode(rgba, w, h, len_out); }
+        SL_FMT_JPEG => { out = _sl_jpeg_encode(rgba, w, h, quality, len_out); }
         _ => { return _sl_fail_cstr(SL_ERR_UNSUPPORTED_FORMAT, detail_out, "unknown image format"); }
     }
     if (out == 0) {
@@ -366,7 +333,23 @@ fn _sl_encode_image(img: *SlImage, fmt, len_out, detail_out = 0): Result {
     return Ok(out);
 }
 
-# Releases bytes returned by selah_convert_format (and later the facade). Safe on 0.
+# Encodes an image as `fmt` (Rust: annotate.rs `encode_image`): PNG and BMP as 8-bit RGBA, JPEG as RGB at quality 75
+# with the alpha dropped. Returns and fails as selah_encode_rgba.
+fn _sl_encode_image(img: *SlImage, fmt, len_out, detail_out = 0): Result {
+    var px = 0;
+    var w = 0;
+    var h = 0;
+    if (img != 0) {
+        px = img.pixels;
+        w = img.width;
+        h = img.height;
+    }
+    var t, v = selah_encode_rgba(px, w, h, fmt, SL_JPEG_QUALITY, len_out, detail_out);
+    if (is_err_result(t) == 1) { return Err(v); }
+    return Ok(v);
+}
+
+# Releases bytes returned by selah_encode_rgba, selah_convert_format or the facade. Safe on 0.
 fn selah_bytes_free(p): i64 {
     if (p != 0) { fl_free(p); }
     return 0;

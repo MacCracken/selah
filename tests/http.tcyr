@@ -70,7 +70,7 @@ fn _t_read_json_enforces_limit(): i64 {
     var t, v = _t_get(_mock_url(m), 100, &resp, &d);
     _mock_join(m);
     assert(is_err_result(t) == 1 && _t_str_has(selah_error_display(v, d), "too large (1002 bytes, limit 100)") == 1,
-        "too large");
+      "too large");
     return 0;
 }
 
@@ -129,7 +129,7 @@ fn _t_status_text_lossy_and_exact(): i64 {
     str_builder_add_cstr(sb, "API error: ctx 404 Not Found: ");
     str_builder_add(sb, want);
     assert(str_eq(selah_error_display(v, d), str_builder_build(sb)) == 1,
-        "E0 80: two subparts; F0 9F 98: one; FF: one");
+      "E0 80: two subparts; F0 9F 98: one; FF: one");
     var body = fl_alloc(513);
     memset(body, 121, 513);
     var d2 = 0;
@@ -156,8 +156,111 @@ fn _t_silent_server_times_out(): i64 {
     var took = clock_now_ms() - t0;
     _mock_join(m);
     assert(is_err_result(t) == 1 && _t_str_has(selah_error_display(v, d), "slow request failed: timed out") == 1,
-        "a timeout");
+      "a timeout");
     assert(took < 2000, "within the deadline");
+    return 0;
+}
+
+# Cyrius-only (L10): a server that stalls in the middle of its answer, and one that never reads the request, are cut
+# off at the deadline too.
+fn _t_stalled_server_times_out(): i64 {
+    test_group("a stalled answer and an unread request time out (L10)");
+    var raw = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nabc";
+    var m = _mock_serve_mode(3, 0, raw, strlen(raw));
+    var resp: SlHttpResponse = SlHttpResponse { 0, 0, 0 };
+    var d = 0;
+    var t0 = clock_now_ms();
+    var t, v = _sl_http_call("GET", _mock_url(m), 0, 0, 0, 300, 100, "stalled request failed", "s", &resp, &d);
+    var took = clock_now_ms() - t0;
+    _mock_join(m);
+    assert(is_err_result(t) == 1 && _t_str_has(selah_error_display(v, d), "stalled request failed: timed out") == 1,
+      "a stalled answer is a timeout");
+    assert(took >= 250 && took < 2000, "at the deadline");
+    var n = 33554432;
+    var body = fl_calloc(n);
+    var m2 = _mock_serve_mode(4, 0, 0, 0);
+    var d2 = 0;
+    var t1 = clock_now_ms();
+    var t2, v2 = _sl_http_call("POST", _mock_url(m2), 0, body, n, 300, 100, "unread request failed", "u", &resp, &d2);
+    var took2 = clock_now_ms() - t1;
+    fl_free(body);
+    _mock_join(m2);
+    assert(is_err_result(t2) == 1 && _t_str_has(selah_error_display(v2, d2), "unread request failed: timed out") == 1,
+      "an unread request is a timeout");
+    assert(took2 >= 250 && took2 < 1400, "at the deadline, before the server closes");
+    return 0;
+}
+
+# The Display of the failure of a GET with the limit 100, from a server that sends `head` and `n` bytes of body; an
+# empty Str when it succeeded.
+fn _t_get_raw(head, n): Str {
+    var m = _mock_serve_raw(head, n);
+    var resp: SlHttpResponse = SlHttpResponse { 0, 0, 0 };
+    var d = 0;
+    var t, v = _t_get(_mock_url(m), 100, &resp, &d);
+    _mock_join(m);
+    if (is_ok(t) == 1) {
+        assert(resp.len == n && load8(resp.body) == 120, "the body whole");
+        fl_free(resp.body);
+        return str_from("");
+    }
+    return selah_error_display(v, d);
+}
+
+# Cyrius-only (L22): an answer over the limit says so, whether or not it is past sandhi's own cap (the limit and
+# 64 KiB of head) and whether or not it declared its length; a malformed one is not called too large.
+fn _t_over_the_limit(): i64 {
+    test_group("a body over the limit, declared or not; malformed answers");
+    var ok = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n";
+    assert(str_len(_t_get_raw(ok, 100)) == 0, "exactly the limit is taken");
+    var over = "HTTP/1.1 200 OK\r\nContent-Length: 101\r\n\r\n";
+    assert(_t_str_is(_t_get_raw(over, 101), "API error: test: response too large (101 bytes, limit 100)") == 1,
+      "one byte over");
+    var far = "HTTP/1.1 200 OK\r\nContent-Length: 70000\r\n\r\n";
+    assert(_t_str_is(_t_get_raw(far, 70000), "API error: test: response too large (70000 bytes, limit 100)") == 1,
+      "past sandhi's cap: the declared length");
+    assert(_t_str_is(_t_get_raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", 70000),
+        "API error: test: response too large (over 100 bytes)") == 1, "past sandhi's cap: no length declared");
+    assert(_t_str_is(_t_get_raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", 600),
+        "API error: test: response too large (600 bytes, limit 100)") == 1, "no length declared, under it");
+    var bad = "API error: test request failed: the response was malformed or cut short";
+    assert(_t_str_is(_t_get_raw("HTTP/1.1 OK\r\n\r\n", 5), bad) == 1, "no status code");
+    assert(_t_str_is(_t_get_raw(ok, 99), bad) == 1, "cut short");
+    return 0;
+}
+
+# Cyrius-only: a head as large as sandhi takes does not cost the body any of its limit.
+fn _t_large_head_and_a_full_body(): i64 {
+    test_group("a 60 KB head with a body of exactly the limit");
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n");
+    var i = 0;
+    while (i < 15) {
+        str_builder_add_cstr(sb, "X-Pad: ");
+        var k = 0;
+        while (k < 4000) {
+            str_builder_putc(sb, 112);
+            k = k + 1;
+        }
+        str_builder_add_cstr(sb, "\r\n");
+        i = i + 1;
+    }
+    str_builder_add_cstr(sb, "\r\n");
+    assert(str_len(_t_get_raw(str_data(str_builder_build(sb)), 100)) == 0, "taken");
+    return 0;
+}
+
+# Cyrius-only: what is read from sandhi's message for an answer past its cap.
+fn _t_cap_len(): i64 {
+    test_group("sandhi's over-cap message");
+    assert(_sl_http_cap_len("http: the response exceeds max_response_bytes (9)") == 0, "no declared length");
+    assert(_sl_http_cap_len("http: the response declares Content-Length 268435457, over max_response_bytes (9)")
+      == 268435457, "the declared length");
+    assert(_sl_http_cap_len("http: the response declares Content-Length 1234567890, over max") == 1234567890,
+      "every digit");
+    assert(_sl_http_cap_len(0) == -1 && _sl_http_cap_len("") == -1, "no message");
+    assert(_sl_http_cap_len("http: the response") == -1, "another failure");
+    assert(_sl_http_cap_len("http: the response ended before the 268435457 bytes it declared") == -1, "a longer one");
     return 0;
 }
 
@@ -173,7 +276,7 @@ fn _t_post_sends_json_and_bearer(): i64 {
     var t, v = _sl_http_call("POST", _mock_url(m), "tok", "{\"q\":1}", 7, 5000, 100, "post failed", "post", &resp, 0);
     _mock_join(m);
     assert(is_ok(t) == 1 && resp.status == 200 && resp.len == 7 && memeq(resp.body, "{\"a\":2}", 7) == 1,
-        "chunked body read whole");
+      "chunked body read whole");
     assert(_t_str_is(_mock_request_line(m), "POST / HTTP/1.1") == 1, "request line");
     assert(_t_str_is(_mock_header(m, "authorization"), "Bearer tok") == 1, "bearer");
     assert(_t_str_is(_mock_header(m, "content-type"), "application/json") == 1, "content type");
@@ -206,6 +309,85 @@ fn _t_endpoint_urls(): i64 {
     return 0;
 }
 
+# Cyrius-only: a request never goes without one of its headers because memory ran out.
+fn _t_headers_no_memory(): i64 {
+    test_group("a request's headers: all of them, or none with one allocation refused");
+    var bad = 0;
+    var none = 0;
+    var k = 0;
+    var more = 1;
+    while (more == 1) {
+        var ra = _t_refusing(k);
+        var h = _sl_http_headers(ra, "secret", 1);
+        more = _t_refused(ra);
+        if (h == 0) {
+            none = none + 1;
+            if (more == 0) { bad = bad + 1; }
+        } else {
+            if (sandhi_headers_count(h) != 4 || more == 1) { bad = bad + 1; }
+            var ua = sandhi_headers_get(h, "User-Agent");
+            var au = sandhi_headers_get(h, "Authorization");
+            if (ua == 0 || au == 0) {
+                bad = bad + 1;
+            } elif (memeq(ua, "selah/", 6) == 0 || streq(au, "Bearer secret") == 0) {
+                bad = bad + 1;
+            }
+        }
+        k = k + 1;
+    }
+    assert(bad == 0 && none == k - 1 && none >= 10, "never a part of them");
+    var plain = _sl_http_headers(_t_refusing(-1), 0, 0);
+    assert(sandhi_headers_count(plain) == 2 && sandhi_headers_get(plain, "Authorization") == 0
+      && sandhi_headers_get(plain, "Content-Type") == 0, "no key, no body");
+    return 0;
+}
+
+# Cyrius-only: nothing is sent when one of the request's own allocations is refused and every later one is served.
+fn _t_send_no_memory(): i64 {
+    test_group("a request with one of its own allocations refused is not sent");
+    var all = _t_refusing(-1);
+    var h = _sl_http_headers(all, "secret", 1);
+    var opts = sandhi_http_options_new_a(all);
+    var own = _t_served(all);
+    assert(h != 0 && opts != 0 && own > 10, "the headers' allocations and the options'");
+    # Nothing listens there: a request that is sent all the same comes back as a failed connection, not as 0.
+    var url = "http://127.0.0.1:9/";
+    var bad = 0;
+    var k = 0;
+    while (k < own) {
+        if (_sl_http_send(_t_refusing(k), "POST", url, "secret", "{}", 2, 5000, 100) != 0) { bad = bad + 1; }
+        k = k + 1;
+    }
+    assert(bad == 0, "0 for each of them");
+    var r = _sl_http_send(_t_refusing(-1), "POST", url, "secret", "{}", 2, 5000, 100);
+    assert(r != 0 && sandhi_http_err_kind(r) == SANDHI_ERR_CONNECT, "sent when none is refused");
+    return 0;
+}
+
+# Cyrius-only: sandhi doubles a response's buffer as it arrives. The arena gives each outgrown block back at once: the
+# freelist's count of live blocks, which it keeps in its poison mode, stays the same.
+fn _t_scratch_outgrown(): i64 {
+    test_group("the arena: an outgrown block of over 16 KiB goes back to the freelist");
+    fl_poison_enable();
+    var before = fl_live_count();
+    var a = _sl_scratch_new();
+    var first = alloc_via(a, 17000);
+    var p = alloc_via(a, 20000);
+    store64(first, 5);
+    store64(p, 7);
+    store64(p + 19992, 8);
+    var live = fl_live_count();
+    var q = realloc_via(a, p, 20000, 40000);
+    assert(q != 0 && load64(q) == 7 && load64(q + 19992) == 8 && load64(q + 20000) == 0, "its bytes, then zeros");
+    assert(fl_live_count() == live, "the newest block");
+    var r = realloc_via(a, first, 17000, 18000);
+    assert(r != 0 && load64(r) == 5 && load64(q) == 7 && fl_live_count() == live, "an older one");
+    _sl_scratch_free(a);
+    assert(fl_live_count() == before && fl_poison_violations() == 0, "and the rest with the arena");
+    fl_poison_disable();
+    return 0;
+}
+
 # Runs the suite; the exit code is the failure count, clamped.
 fn main(): i64 {
     alloc_init();
@@ -217,8 +399,15 @@ fn main(): i64 {
     _t_read_json_invalid();
     _t_status_text_lossy_and_exact();
     _t_silent_server_times_out();
+    _t_stalled_server_times_out();
+    _t_over_the_limit();
+    _t_large_head_and_a_full_body();
+    _t_cap_len();
     _t_post_sends_json_and_bearer();
     _t_endpoint_urls();
+    _t_headers_no_memory();
+    _t_send_no_memory();
+    _t_scratch_outgrown();
     return assert_summary();
 }
 

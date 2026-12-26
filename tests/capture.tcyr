@@ -1,5 +1,5 @@
 # capture.tcyr — rust-old/src/capture.rs's tests, ported (port plan M5), against the loopback mock server, with
-# Cyrius-only checks of the spawn helper behind the clipboard (D12, L3), the MIME sniff, the exit-status text, the
+# Cyrius-only checks of how the clipboard tools are run (D12), the MIME sniff, the exit-status text, the
 # WebP refusal (ADR 0002 #1) and the agent id (D2).
 
 include "tests/selah_src.cyr"
@@ -245,6 +245,22 @@ fn _t_list_monitors(): i64 {
     return 0;
 }
 
+fn _t_client_no_memory(): i64 {
+    test_group("a client that there was no memory for: the request says so");
+    fl_fail_after(0);
+    var c = SlCaptureClient_new("http://127.0.0.1:9");
+    fl_fail_after(-1);
+    assert(c == 0, "no client");
+    var d = 0;
+    var t, v = SlCaptureClient_capture_full(c, &d);
+    assert(is_err_result(t) == 1 && v == SL_ERR_API && _t_str_is(d, "daimon capture: out of memory") == 1, "capture");
+    var d2 = 0;
+    var t2, v2 = SlCaptureClient_list_monitors(c, &d2);
+    assert(is_err_result(t2) == 1 && v2 == SL_ERR_API && _t_str_is(d2, "daimon monitors: out of memory") == 1,
+      "monitors");
+    return 0;
+}
+
 fn _t_session_type_from_env(): i64 {
     test_group("test_session_type_from_env");
     assert(_sl_session_type_from("wayland-0", 0) == SL_SESSION_WAYLAND, "WAYLAND_DISPLAY");
@@ -257,19 +273,22 @@ fn _t_session_type_from_env(): i64 {
 
 # ── Cyrius-only ──────────────────────────────────────────────────────────────────────
 
-# Runs `/bin/sh -c script` with data[0..n) on stdin into the spawn record `s`. Returns the ok flag.
-fn _t_sh(script, data, n, s: *SlSpawn): i64 {
-    var argv: i64[4];
-    argv[0] = "sh";
-    argv[1] = "-c";
-    argv[2] = script;
-    argv[3] = 0;
-    var ok, err = _sl_spawn_feed("/bin/sh", &argv, data, n, s);
-    return ok;
+# Runs `/bin/sh -c script` as the clipboard tool "sh" with data[0..n) on its stdin. The error's Display as a Str, or an
+# empty one when it succeeded.
+fn _t_sh(script, data, n): Str {
+    var args = vec_new();
+    vec_push(args, "/bin/sh");
+    vec_push(args, "-c");
+    vec_push(args, script);
+    var d = 0;
+    var t, v = _sl_clipboard_run(args, "sh", data, n, &d);
+    if (is_ok(t) == 1) { return str_from(""); }
+    assert(v == SL_ERR_CAPTURE_FAILED, "CaptureFailed");
+    return selah_error_display(v, d);
 }
 
-fn _t_spawn_feeds_stdin(): i64 {
-    test_group("spawn: stdin fed whole, exit status, stderr kept");
+fn _t_clipboard_feeds_stdin(): i64 {
+    test_group("clipboard tool: stdin fed whole, exit status, stderr kept");
     var n = 1048576;
     var data = fl_alloc(n);
     var i = 0;
@@ -277,57 +296,93 @@ fn _t_spawn_feeds_stdin(): i64 {
         store8(data + i, (i * 7) & 255);
         i = i + 1;
     }
-    var spb: i64[7];
-    var s: *SlSpawn = _sl_as_spawn(&spb);
-    var ok = _t_sh("cat > /tmp/selah_spawn_test.bin", data, n, s);
+    assert(str_len(_t_sh("cat > /tmp/selah_clipboard_test.bin", data, n)) == 0, "exit 0");
     var got = 0;
-    var back = file_read_whole_max("/tmp/selah_spawn_test.bin", n + 1, &got);
-    assert(ok == 1 && s.code == 0 && s.signal == 0 && s.werr == 0, "exit 0, every byte written");
+    var back = file_read_whole_max("/tmp/selah_clipboard_test.bin", n + 1, &got);
     assert(got == n && memeq(back, data, n) == 1, "the tool read exactly the data");
-    xunlink("/tmp/selah_spawn_test.bin");
-    var ok2 = _t_sh("cat > /dev/null; echo oops >&2; exit 3", data, 16, s);
-    assert(ok2 == 1 && s.code == 3 && s.errlen == 5 && memeq(s.err, "oops\n", 5) == 1, "exit 3, stderr kept");
-    var sb = str_builder_new();
-    _sl_exit_status_fmt(sb, s);
-    assert(_t_str_is(str_builder_build(sb), "exit status: 3") == 1, "Rust's ExitStatus text");
+    xunlink("/tmp/selah_clipboard_test.bin");
+    assert(str_len(_t_sh("cat > /dev/null", data, 0)) == 0, "no data: the tool reads an empty stdin");
+    var m = _t_sh("cat > /dev/null; echo '  oops ' >&2; exit 3", data, 16);
+    assert(_t_str_is(m, "capture failed: clipboard tool exited with exit status: 3: oops") == 1,
+      "exit 3: Rust's ExitStatus text, the stderr trimmed");
     return 0;
 }
 
-fn _t_spawn_tool_that_does_not_read(): i64 {
-    test_group("spawn: a tool that exits without reading (no SIGPIPE death)");
+fn _t_clipboard_tool_that_does_not_read(): i64 {
+    test_group("clipboard tool: exits without reading (no SIGPIPE death)");
     var n = 4194304;
     var data = fl_calloc(n);
-    var spb: i64[7];
-    var s: *SlSpawn = _sl_as_spawn(&spb);
-    var ok = _t_sh("exit 0", data, n, s);
-    assert(ok == 1 && s.code == 0, "exit 0");
-    assert(s.werr == -32 || s.werr == -1, "a write failure is recorded (EPIPE, or input left unread)");
-    var ok2 = _t_sh("exit 0", data, n, s);
-    assert(ok2 == 1, "and this process is still alive to run another");
+    var m = _t_sh("exit 0", data, n);
+    assert(_t_str_has(m, "stdin: the tool exited before reading all of its input") == 1, "a write failure");
+    assert(_t_str_has(_t_sh("exit 7", data, n), "exit status: 7: ") == 1, "its exit status comes first");
     return 0;
 }
 
-fn _t_spawn_stderr_flood_and_signal(): i64 {
-    test_group("spawn: a stderr flood does not deadlock; a signal death");
+fn _t_clipboard_stderr_flood_and_signal(): i64 {
+    test_group("clipboard tool: a stderr flood does not deadlock; a signal death");
     var n = 1048576;
     var data = fl_calloc(n);
-    var spb: i64[7];
-    var s: *SlSpawn = _sl_as_spawn(&spb);
-    var ok = _t_sh("head -c 300000 /dev/zero >&2; cat > /dev/null", data, n, s);
-    assert(ok == 1 && s.code == 0 && s.werr == 0 && s.errlen == 65536, "64 KiB kept, all input taken");
-    var ok2 = _t_sh("kill -9 $$", data, 0, s);
-    var sb = str_builder_new();
-    _sl_exit_status_fmt(sb, s);
-    assert(ok2 == 1 && s.signal == 9 && _t_str_is(str_builder_build(sb), "signal: 9 (SIGKILL)") == 1,
-      "signal: 9 (SIGKILL)");
+    var flood = "head -c 300000 /dev/zero | tr '\\0' x >&2; cat > /dev/null; exit 1";
+    var m = _t_sh(flood, data, n);
+    var lead = "capture failed: clipboard tool exited with exit status: 1: ";
+    assert(str_len(m) == strlen(lead) + 1024 && memeq(str_data(m), lead, strlen(lead)) == 1, "1,024 bytes shown");
+    assert(_t_str_is(_t_sh("kill -9 $$", data, 0),
+        "capture failed: clipboard tool exited with signal: 9 (SIGKILL): ") == 1, "signal: 9 (SIGKILL)");
+    var u = _t_sh("printf 'a\\377b' >&2; exit 1", data, 0);
+    assert(_t_str_is(u, lead) == 1, "a stderr that is not UTF-8 is not shown");
     return 0;
 }
 
-fn _t_which(): i64 {
-    test_group("which: PATH lookup");
-    assert(_sl_which("sh") != 0, "sh is on PATH");
-    assert(_sl_which("selah-no-such-tool-x") == 0, "a missing tool");
-    assert(_t_str_is(_sl_which("/bin/sh"), "/bin/sh") == 1, "a path is kept");
+# wl-copy and xclip leave a process behind that serves the selection and holds both pipes.
+fn _t_clipboard_background_process(): i64 {
+    test_group("clipboard tool: its exit ends the wait, not the process it leaves behind");
+    var t0 = clock_now_ms();
+    var m = _t_sh("cat > /dev/null; sleep 4 & exit 0", "abc", 3);
+    assert(str_len(m) == 0, "success");
+    assert(clock_now_ms() - t0 < 3000, "not held by the process that has the pipes");
+    return 0;
+}
+
+# A host that bounds its child processes (proc_set_timeout_ms) bounds the clipboard tool too.
+fn _t_clipboard_deadline(): i64 {
+    test_group("clipboard tool: the host's deadline; no length");
+    var was = proc_set_timeout_ms(200);
+    var m = _t_sh("sleep 20", "", 0);
+    proc_set_timeout_ms(was);
+    assert(_t_str_is(m, "capture failed: clipboard tool failed: timed out") == 1, "ended at the deadline");
+    assert(_t_str_is(_t_sh("cat", "abc", -1), "capture failed: failed to run sh: it could not be started") == 1,
+      "a negative length");
+    return 0;
+}
+
+# No tool runs here, so the clipboard is left alone whatever is installed.
+fn _t_clipboard_no_memory(): i64 {
+    test_group("clipboard tool: no memory");
+    fl_fail_after(0);
+    var m = _t_sh("exit 0", "abc", 3);
+    var d = 0;
+    var t, v = SlCaptureClient_copy_to_clipboard("abc", 3, &d);
+    fl_fail_after(-1);
+    assert(_t_str_is(m, "capture failed: failed to run sh: Cannot allocate memory (os error 12)") == 1, "not started");
+    var tool = "run xclip (is xclip installed?): ";
+    if (selah_detect_session_type() == SL_SESSION_WAYLAND) { tool = "run wl-copy (is wl-clipboard installed?): "; }
+    assert(is_err_result(t) == 1 && v == SL_ERR_CAPTURE_FAILED && _t_str_has(d, tool) == 1,
+      "copy_to_clipboard too, with the name of the session's tool");
+    return 0;
+}
+
+fn _t_clipboard_tool_missing(): i64 {
+    test_group("clipboard tool: not on PATH; found by its bare name");
+    var args = vec_new();
+    vec_push(args, "selah-no-such-tool-x");
+    var d = 0;
+    var t, v = _sl_clipboard_run(args, "x (is x installed?)", "abc", 3, &d);
+    assert(is_err_result(t) == 1 && _t_str_is(selah_error_display(v, d),
+        "capture failed: failed to run x (is x installed?): No such file or directory (os error 2)") == 1, "missing");
+    var a2 = vec_new();
+    vec_push(a2, "true");
+    var t2, v2 = _sl_clipboard_run(a2, "true", "", 0, 0);
+    assert(is_ok(t2) == 1, "true is on PATH");
     return 0;
 }
 
@@ -378,11 +433,15 @@ fn main(): i64 {
     _t_capture_monitor_request();
     _t_capture_error_status();
     _t_list_monitors();
+    _t_client_no_memory();
     _t_session_type_from_env();
-    _t_spawn_feeds_stdin();
-    _t_spawn_tool_that_does_not_read();
-    _t_spawn_stderr_flood_and_signal();
-    _t_which();
+    _t_clipboard_feeds_stdin();
+    _t_clipboard_tool_that_does_not_read();
+    _t_clipboard_stderr_flood_and_signal();
+    _t_clipboard_background_process();
+    _t_clipboard_tool_missing();
+    _t_clipboard_no_memory();
+    _t_clipboard_deadline();
     _t_guess_mime();
     _t_webp_and_agent_id();
     return assert_summary();

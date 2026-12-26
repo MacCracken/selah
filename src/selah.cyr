@@ -5,7 +5,7 @@
 # Err(SL_ERR_API) with "failed to decode image data: <reason>".
 fn selah_decode_image_data(p, n, len_out, detail_out = 0): Result {
     store64(len_out, 0);
-    var pair = bayan_base64_decode(p, n);
+    var pair = bayan_base64_decode_a(fl_allocator(), p, n);
     if (pair == 0) {
         if (detail_out == 0) { return Err(SL_ERR_API); }
         var sb = str_builder_new();
@@ -13,13 +13,9 @@ fn selah_decode_image_data(p, n, len_out, detail_out = 0): Result {
         str_builder_add_cstr(sb, bayan_base64_last_error());
         return _sl_fail(SL_ERR_API, detail_out, str_builder_build(sb));
     }
-    # UPSTREAM(L19): bayan decodes onto the bump heap only; the copy on the freelist is what the caller frees.
-    var len = load64(pair + 8);
-    var out = fl_alloc(len + 1);
-    if (out == 0) { return _sl_fail_cstr(SL_ERR_API, detail_out, "failed to decode image data: out of memory"); }
-    memcpy(out, load64(pair), len);
-    store8(out + len, 0);
-    store64(len_out, len);
+    var out = load64(pair);
+    store64(len_out, load64(pair + 8));
+    fl_free(pair);
     return Ok(out);
 }
 

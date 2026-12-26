@@ -1,0 +1,23 @@
+# rmtree.cyr — removes a directory that an MCP test made. What includes it brings the stdlib's fs and io.
+
+# Removes the directory tree at path (NUL-terminated): files, symlinks (never what they point to) and directories.
+fn _rm_tree(path): i64 {
+    var names = dir_list(str_from(path));
+    var i = 0;
+    while (names != 0 && i < vec_len(names)) {
+        var sb = str_builder_new();
+        str_builder_add_cstr(sb, path);
+        str_builder_putc(sb, 47);
+        str_builder_add(sb, vec_get(names, i));
+        var p = str_data(str_builder_build(sb));
+        var st[256];
+        if (sys_lstat(p, &st) == 0 && (load32(&st + STAT_MODE) & 61440) == 16384) {
+            _rm_tree(p);
+        } else {
+            xunlink(p);
+        }
+        i = i + 1;
+    }
+    sys_rmdir(path);
+    return 0;
+}

@@ -58,3 +58,48 @@ fn _t_e(k): f64 {
     }
     return v;
 }
+
+# The refusing allocator's alloc_fn: counts down to the allocation it refuses.
+fn _t_refuse_alloc(st, size): i64 {
+    var left = load64(st);
+    store64(st, left - 1);
+    if (left == 0) { return 0; }
+    return alloc(size);
+}
+
+fn _t_refuse_realloc(st, old, old_size, new_size): i64 {
+    var p = _t_refuse_alloc(st, new_size);
+    if (p == 0) { return 0; }
+    var m = old_size;
+    if (new_size < m) { m = new_size; }
+    if (old != 0 && m > 0) { memcpy(p, old, m); }
+    return p;
+}
+
+fn _t_refuse_free(st, p): i64 {
+    return 0;
+}
+
+fn _t_refuse_reset(st): i64 {
+    return 0;
+}
+
+# An Allocator over the heap that refuses its allocation number `k`, counted from 0, and serves the ones after it:
+# fl_fail_after refuses every later one too, so it cannot show a refusal that nobody looked at.
+fn _t_refusing(k): i64 {
+    var st = alloc(8);
+    store64(st, k);
+    return allocator_new(&_t_refuse_alloc, &_t_refuse_realloc, &_t_refuse_free, &_t_refuse_reset, st);
+}
+
+# 1 when the allocator from _t_refusing has refused its allocation.
+#must_use
+fn _t_refused(a): i64 {
+    return load64(load64(a + 32)) < 0;
+}
+
+# The number of allocations that the allocator from _t_refusing(-1), which refuses none, has served.
+#must_use
+fn _t_served(a): i64 {
+    return -1 - load64(load64(a + 32));
+}

@@ -21,8 +21,8 @@ fn main(): i64 {
     assert(_c_is(selah_xml_escape("<a&b>", 5), "&lt;a&amp;b&gt;"), "xml_escape");
     var img: *SlImage = SlImage_new(4, 4);
     var pn = 0;
-    var pt, png = _sl_encode_image(img, SL_FMT_PNG, &pn);
-    assert(is_ok(pt) == 1 && load8(png) == 137, "a 4 x 4 PNG");
+    var pt, png = selah_encode_rgba(img.pixels, 4, 4, SL_FMT_PNG, SL_JPEG_QUALITY, &pn);
+    assert(is_ok(pt) == 1 && load8(png) == 137, "encode_rgba: a 4 x 4 PNG");
     var bn = 0;
     var ct, bmp = selah_convert_format(png, pn, SL_FMT_BMP, &bn);
     assert(is_ok(ct) == 1 && load8(bmp) == 66 && load8(bmp + 1) == 77, "convert_format PNG -> BMP");
@@ -49,11 +49,16 @@ fn main(): i64 {
     var hs: *SlHistoryStore = SlHistoryStore_open("/tmp/selah_core_bundle_smoke.jsonl");
     var lt, lv = SlHistoryStore_list(hs, 10);
     assert(is_ok(lt) == 1 && vec_len(lv) == 0, "HistoryStore::list on a missing file");
-    var path = "/tmp/selah_core_bundle_save.png";
+    var pb = str_builder_new();
+    str_builder_add_cstr(pb, "/tmp/selah_core_bundle_");
+    str_builder_add_int(pb, sys_getpid());
+    str_builder_add_cstr(pb, ".png");
+    var path = str_data(str_builder_build(pb));
     var st, sv = SlCaptureClient_save_to_file(png, pn, path);
     var sn = 0;
     var back = file_read_whole_max(path, 1 << 20, &sn);
     assert(is_ok(st) == 1 && back != 0 && sn == pn && memeq(back, png, pn) == 1, "save_to_file, read back");
+    assert(xunlink(path) == 0 && file_exists(path) == 0, "and removed");
     var session = selah_detect_session_type();
     assert(session == SL_SESSION_WAYLAND || session == SL_SESSION_X11, "detect_session_type");
 

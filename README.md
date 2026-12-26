@@ -21,9 +21,10 @@ formats' specifications): accuracy is the bar, and Rust is the floor ([ADR 0003]
   (blending through ranga) or written as an SVG overlay; layers saved and loaded as JSON
 - **Redaction** — manual regions, and PII-driven: emails, phone numbers, credit cards (Luhn-checked) and IPv4
   addresses, with outward rounding so nothing leaks at the edges
-- **Codecs** — PNG, JPEG and BMP in (chitra) and out (selah's own encoders); format conversion
+- **Codecs** — PNG, JPEG and BMP in (chitra) and out (selah's own encoders), from raw RGBA pixels too
+  (`selah_encode_rgba`); format conversion
 - **Capture** — full screen, region and monitor capture through daimon, and the clipboard (`wl-copy` / `xclip`)
-- **OCR** — through hoosh's chat completions, the image downscaled to fit hoosh's body cap
+- **OCR** — through hoosh's chat completions, the image downscaled when it is over hoosh's 8 MiB body limit
 - **Smart crop** — suggested crop regions
 - **History** — a JSONL screenshot history with OS file locking and atomic rewrites
 - **MCP** — five tools (`selah_capture`, `selah_annotate`, `selah_ocr`, `selah_redact`, `selah_history`) on bote, in
@@ -31,30 +32,31 @@ formats' specifications): accuracy is the bar, and Rust is the floor ([ADR 0003]
 
 ## Using selah
 
-In your `cyrius.cyml`:
+selah needs cyrius 6.7.23 or newer. In your `cyrius.cyml`:
 
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.0.2"
+tag = "1.1.0"
 modules = ["dist/selah.cyr"]
 ```
 
 If you don't use the daimon and hoosh clients (capture over HTTP, OCR), take the core bundle instead:
-`modules = ["dist/selah-core.cyr"]`. It has everything else, the clipboard included, without sandhi's TLS stack, so
-your compile stays well under the compiler's 128 KiB static-data advisory.
+`modules = ["dist/selah-core.cyr"]`. It has everything else, the clipboard included, without sandhi's TLS stack. A
+compile of the core bundle alone holds 122,184 B of static data, 8,888 B under the compiler's advisory; 53,152 B of it
+are tables of ganita, which comes with ranga.
 
 For the MCP server, take the `mcp` profile's bundle instead, and declare bote yourself:
 
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.0.2"
+tag = "1.1.0"
 modules = ["dist/selah-mcp.cyr"]
 
 [deps.bote]
 git = "https://github.com/MacCracken/bote.git"
-tag = "3.8.15"
+tag = "3.9.0"
 modules = ["dist/bote.cyr"]
 ```
 
@@ -129,13 +131,14 @@ fn readme_example(text, png, n, out_len): i64 {
 
 ## Known limits
 
-Each is filed with the library that owns it, and tracked in [state.md](docs/development/state.md):
+What waits on other repositories is in [state.md](docs/development/state.md), and what selah plans is on the
+[roadmap](docs/development/roadmap.md):
 
 - Capture against a live daimon waits on daimon's `/v1/screen/*` routes; the client is tested against a mock server.
 - WebP and CMYK JPEG are refused (CMYK: chitra returns the samples since 1.4.0, and the conversion to RGB is on the
   roadmap).
-- OCR through hoosh reaches OpenAI-compatible vision models only.
-- One MCP request line over stdio is at most 128 KiB, about 1,950 annotations (bote's limit).
+- OCR through hoosh has been run against stand-ins for the model's provider only, not against a real one.
+- One MCP request line over stdio is at most 4 MiB.
 - The MCP bundle does not build for Windows (PE): bote's dependency majra does not target it. The library itself
   does.
 

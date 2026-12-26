@@ -1,9 +1,8 @@
 # rfc3339.cyr — selah's timestamps (Rust: chrono 0.4.45 `DateTime<Utc>` through serde).
 #
-# UPSTREAM(L5): lib/chrono.cyr's iso8601 / iso8601_parse are whole seconds only. A history entry's timestamp keeps
-# nanoseconds, so this module writes and reads them as chrono does:
+# A history entry's timestamp keeps nanoseconds, and is written and read as chrono does:
 # - writing (serde's `Serialize`): `YYYY-MM-DDTHH:MM:SS[.f]Z`, with the shortest of 0, 3, 6 or 9 fraction digits
-#   (chrono's `SecondsFormat::AutoSi`);
+#   (chrono's `SecondsFormat::AutoSi`): lib/chrono.cyr's rfc3339_fmt;
 # - reading (serde's `Deserialize`, i.e. `DateTime<FixedOffset>::from_str`, chrono's `parse_rfc3339_relaxed`), item
 #   by item: every numeric item first skips Unicode whitespace; the year is 1–4 digits, or a sign and any digits;
 #   month, day, hour, minute and second are 1–2 digits each; whitespace may surround each `-` and `:`; the date and
@@ -11,6 +10,8 @@
 #   first nine digits count, the rest are skipped); then optional whitespace and `UTC` (any case), `Z`, `z`, or a
 #   sign (`+`, `-`, U+2212) with two hour digits, any run of `:` and whitespace, and two minute digits; trailing
 #   whitespace is allowed. Second 60 is a leap second: second 59 with 10^9 added to the nanoseconds.
+# UPSTREAM(L5): lib/chrono.cyr's rfc3339_parse, relaxed, refuses the one-digit fields, the Unicode whitespace and
+# U+2212 that chrono reads, so the reader is selah's own.
 # tests/golden/rfc3339.tsv pins both directions.
 
 # Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's days_from_civil; any year).
@@ -27,97 +28,39 @@ fn _sl_days_from_civil(y, m, d): i64 {
     return era * 146097 + doe - 719468;
 }
 
-# The civil date (y, m, d) of a day count since 1970-01-01 (civil_from_days).
-fn _sl_civil_from_days(z0): (i64, i64, i64) {
-    var z = z0 + 719468;
-    var era = z / 146097;
-    if (z < 0 && z % 146097 != 0) { era = era - 1; }
-    var doe = z - era * 146097;
-    var yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    var y = yoe + era * 400;
-    var doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    var mp = (5 * doy + 2) / 153;
-    var d = doy - (153 * mp + 2) / 5 + 1;
-    var m = mp + 3;
-    if (m > 12) { m = m - 12; }
-    if (m <= 2) { y = y + 1; }
-    return (y, m, d);
-}
-
-# Appends v as exactly `width` decimal digits (v >= 0).
-fn _sl_sb_digits_n(sb, v, width): i64 {
-    var buf[24];
-    var i = width - 1;
-    var x = v;
-    while (i >= 0) {
-        store8(&buf + i, 48 + x % 10);
-        x = x / 10;
-        i = i - 1;
-    }
-    return _sl_sb_bytes(sb, &buf, width);
+# The instant with its nanoseconds as rfc3339_fmt takes them: 10^9 to 1_999_999_999 is a leap second, and only second 59
+# has one, so in any other second they carry into the next. More is left for rfc3339_fmt to refuse: carried out of
+# second 58, the rest would pass for a leap second.
+fn _sl_rfc3339_carry(secs, nanos): (i64, i64) {
+    var sec = secs % 60;
+    if (sec < 0) { sec = sec + 60; }
+    if (nanos >= 1000000000 && nanos <= 1999999999 && sec != 59) { return (secs + 1, nanos - 1000000000); }
+    return (secs, nanos);
 }
 
 # Appends the instant (unix seconds, nanoseconds 0..=1_999_999_999) as chrono's serde writes a DateTime<Utc>,
-# without quotes.
+# without quotes. Returns 0, or -1 with nothing appended when the nanoseconds are outside that range.
 fn _sl_rfc3339_fmt(sb, secs, nanos): i64 {
-    return _sl_rfc3339_fmt_x(sb, secs, nanos, 1);
+    var s, ns = _sl_rfc3339_carry(secs, nanos);
+    return rfc3339_fmt(sb, s, ns);
 }
 
 # As _sl_rfc3339_fmt, as chrono's `to_rfc3339()` writes it: the offset as `+00:00`, not `Z` (the MCP payloads).
 fn _sl_rfc3339_fmt_offset(sb, secs, nanos): i64 {
-    return _sl_rfc3339_fmt_x(sb, secs, nanos, 0);
-}
-
-# The two forms: `zulu` 1 ends with `Z`, 0 with `+00:00`.
-fn _sl_rfc3339_fmt_x(sb, secs, nanos, zulu): i64 {
-    var days = secs / 86400;
-    var sod = secs % 86400;
-    if (sod < 0) {
-        sod = sod + 86400;
-        days = days - 1;
-    }
-    var y, mo, d = _sl_civil_from_days(days);
-    if (y >= 0 && y <= 9999) {
-        _sl_sb_digits_n(sb, y, 4);
-    } else {
-        if (y < 0) { str_builder_putc(sb, 45); } else { str_builder_putc(sb, 43); }
-        var ay = y;
-        if (ay < 0) { ay = -ay; }
-        if (ay < 10000) { _sl_sb_digits_n(sb, ay, 4); } else { str_builder_add_int(sb, ay); }
-    }
-    str_builder_putc(sb, 45);
-    _sl_sb_digits_n(sb, mo, 2);
-    str_builder_putc(sb, 45);
-    _sl_sb_digits_n(sb, d, 2);
-    str_builder_putc(sb, 84);
-    var sec = sod % 60;
-    var ns = nanos;
-    # A leap second is stored as second 59 with 10^9 added; it prints as second 60.
-    if (ns >= 1000000000) {
-        sec = sec + 1;
-        ns = ns - 1000000000;
-    }
-    _sl_sb_digits_n(sb, sod / 3600, 2);
-    str_builder_putc(sb, 58);
-    _sl_sb_digits_n(sb, (sod / 60) % 60, 2);
-    str_builder_putc(sb, 58);
-    _sl_sb_digits_n(sb, sec, 2);
-    if (ns != 0) {
-        str_builder_putc(sb, 46);
-        if (ns % 1000000 == 0) {
-            _sl_sb_digits_n(sb, ns / 1000000, 3);
-        } elif (ns % 1000 == 0) {
-            _sl_sb_digits_n(sb, ns / 1000, 6);
-        } else {
-            _sl_sb_digits_n(sb, ns, 9);
-        }
-    }
-    if (zulu == 1) {
-        str_builder_putc(sb, 90);
-    } else {
+    var a = fl_allocator();
+    var tb = str_builder_new_a(a);
+    if (tb == 0) { return -1; }
+    var r = _sl_rfc3339_fmt(tb, secs, nanos);
+    var s = str_builder_build_a(a, tb);
+    fl_free(tb);
+    if (s == 0) { return -1; }
+    if (r == 0) {
+        _sl_sb_bytes(sb, str_data(s), str_len(s) - 1);
         str_builder_add_cstr(sb, "+00:00");
     }
-    return 0;
+    fl_free(str_data(s));
+    fl_free(s);
+    return r;
 }
 
 # ── parsing ──────────────────────────────────────────────────────────────────────────

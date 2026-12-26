@@ -10,7 +10,9 @@ Do not open a public GitHub issue for security vulnerabilities.
 
 Selah processes screenshots which may contain sensitive information. Security-relevant areas:
 
-- **PII detection and redaction** (ai.rs) — false negatives could leak sensitive data
-- **MCP server** (mcp.rs) — path traversal, input validation
-- **SVG output** (annotate.rs) — XSS prevention via xml_escape
-- **File I/O** (history.rs) — concurrent access, path handling
+- **PII detection and redaction** (`src/ai.cyr`) — false negatives could leak sensitive data
+- **MCP server** (`src/mcp.cyr`) — path traversal, input validation
+- **SVG output** (`src/annotate.cyr`) — XSS prevention via `selah_xml_escape`
+- **File I/O** (`src/history.cyr`, `src/fsutil.cyr`) — concurrent access, path handling
+- **Image encoding from raw pixels** (`selah_encode_rgba`, `src/codec.cyr`) — the size checks before a buffer is
+  allocated; the caller's buffer has to hold `w × h × 4` bytes, which selah cannot check

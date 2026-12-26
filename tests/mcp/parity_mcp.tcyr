@@ -10,6 +10,7 @@
 include "tests/parity_core.cyr"
 include "tests/selah_src.cyr"
 include "tests/mock_http.cyr"
+include "tests/mcp/rmtree.cyr"
 include "src/mcp.cyr"
 
 var _pm_root = 0;
@@ -78,25 +79,6 @@ fn _pm_join(path, name): i64 {
     return str_data(str_builder_build(sb));
 }
 
-# Removes the directory tree at path (files, symlinks, directories).
-fn _pm_rmtree(path): i64 {
-    var names = dir_list(str_from(path));
-    var i = 0;
-    while (names != 0 && i < vec_len(names)) {
-        var nm = vec_get(names, i);
-        var p = _pm_join(path, str_data(nm));
-        var st[256];
-        if (sys_lstat(p, &st) == 0 && (load32(&st + STAT_MODE) & 61440) == 16384) {
-            _pm_rmtree(p);
-        } else {
-            xunlink(p);
-        }
-        i = i + 1;
-    }
-    sys_rmdir(path);
-    return 0;
-}
-
 # Copies tests/golden/mcp/<name> to <dir>/<name>.
 fn _pm_fixture(dir, name): i64 {
     var sb = str_builder_new();
@@ -118,7 +100,7 @@ fn _pm_session_dir(): i64 {
     str_builder_putc(sb, 95);
     str_builder_add_int(sb, _pm_n);
     var d = str_data(str_builder_build(sb));
-    _pm_rmtree(d);
+    _rm_tree(d);
     sys_mkdir(d, 448);
     var nsb = str_builder_new();
     str_builder_add_cstr(nsb, "in.png shot.png grad.png leaky.png pii.png photo.jpg pic.bmp art.webp noext prev.png ");
@@ -315,7 +297,7 @@ fn _pm_session_row(): i64 {
         f = f + 1;
     }
     SlHistoryStore_free(hs);
-    _pm_rmtree(dir);
+    _rm_tree(dir);
     var actual = str_builder_build(out);
     var first = vec_get(responses, 0);
     if (_pm_note_is("verdict") == 1) {

@@ -1,7 +1,7 @@
 # MCP Tools
 
 Selah exposes 5 MCP tools for agent-driven screenshot workflows. The server is `src/mcp.cyr`, in the `[lib.mcp]`
-profile (`dist/selah-mcp.cyr`), on bote 3.8.15; its consumer declares bote itself (`[deps.bote]`, as selah does behind
+profile (`dist/selah-mcp.cyr`), on bote 3.9.0; its consumer declares bote itself (`[deps.bote]`, as selah does behind
 `[features] mcp`).
 
 ## Running the server
@@ -16,8 +16,9 @@ profile (`dist/selah-mcp.cyr`), on bote 3.8.15; its consumer declares bote itsel
 - `serverInfo` is `{"name":"selah","version":<selah's version>}`.
 - Targets: x86_64 and aarch64. The profile does not build for Windows (PE): bote's dependency majra does not target
   it.
-- A request line over 128 KiB is refused with `-32700 parse error: line too long`, about 1,950 bare annotations in
-  one `selah_annotate` call (bote's limit, filed; ADR 0002 #25).
+- `selah_run_server` refuses a request line over 4 MiB with `-32700 parse error: line too long`. The 10,000
+  annotations `selah_annotate` accepts fit, at up to about 400 bytes each (ADR 0002 #25). A server on
+  `selah_mcp_dispatcher` has the limit of the transport it is given.
 
 ## Path and input safety
 
@@ -77,9 +78,10 @@ Extract text from an image. Read-only.
 - `engine` (optional): `local` | `hoosh` (default: `local`)
   - `local` is a **stub**: it only finds ASCII text embedded in the file's bytes (metadata), not text rendered in the
     image, and returns no regions.
-  - `hoosh` asks hoosh's chat completions (`/v1/chat/completions`) with the image, downscaled and re-encoded as JPEG
-    until the request fits hoosh's 1 MiB cap; the regions are scaled back to the image. It needs a model
-    (`selah_mcp_set_hoosh_config`).
+  - `hoosh` asks hoosh's chat completions (`/v1/chat/completions`) with the image. When the request would be over
+    hoosh's 8 MiB limit, the image is re-encoded as JPEG and downscaled until it fits, and the regions are scaled back
+    to the image. When a request over 1 MiB gets a 413 or its connection breaks, as with hoosh before 2.13.2, it is
+    asked once more under 1 MiB. It needs a model (`selah_mcp_set_hoosh_config`).
 
 **Returns:** `{ text, confidence, regions: [{ x, y, width, height }], engine, is_stub }`
 
@@ -120,4 +122,4 @@ List recent screenshots and their metadata. Read-only.
 
 ADR 0002 #24 and #25 list them: `tools/list` carries the read-only annotations, a schema violation is an `isError`
 result rather than JSON-RPC −32602, `serverInfo` is selah's, the hoosh engine needs a model, and stdio's request line
-is limited to 128 KiB. WebP is refused everywhere (#1).
+is limited to 4 MiB. WebP is refused everywhere (#1).

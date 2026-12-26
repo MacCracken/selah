@@ -5,12 +5,61 @@ The Cyrius benches (`tests/selah.bcyr`, `cyrius bench`) carry the Rust criterion
 
 - **Rust:** criterion medians from `rust-old/bench-history.csv` at `c0da3e1` (2026-11-14, rustc 1.100.0, release
   profile), the 0.30.0 baseline taken at M0 step 0.
-- **Cyrius:** `cyrius bench` on the same machine (Cyrius 6.7.18, x86_64), per-op mean.
+- **Cyrius:** `cyrius bench` on the same machine (x86_64; Cyrius 6.7.18 but where a section says otherwise), per-op
+  mean.
 - **History:** `scripts/bench-history.sh` appends every Cyrius bench to `bench-history.csv`. The series starts at
   1.0.0 (2026-11-14, load average 3.5–5.2 on 16 cores); 1.0.1's rows follow (chitra 1.4.1: `decode_jpeg_512`
   55.8 → 14.5 ms, `mcp_annotate_8x8` 281 → 248 µs). `rust-old/bench-history.csv` is Rust's, frozen.
-- Cyrius does not inline, and every call is a real call, so tiny operations show the largest ratios. The sibling ports
-  measure the same shape: kimiya's median is 7.7×, tanmatra's 2–20×.
+- Nearly every Cyrius call is a real call (only functions marked `#inline` are inlined), so tiny operations show the
+  largest ratios. The sibling ports measure the same shape: kimiya's median is 7.7×, tanmatra's 2–20×.
+
+## 1.1.0 against 1.0.2 and Rust (2026-12-25)
+
+1.0.2 is built by cyrius 6.7.18, with chitra 1.4.1 and ranga 2.4.0; 1.1.0 by cyrius 6.7.24, with chitra 1.4.2 and ranga
+2.5.0. Each Cyrius figure is the fastest of five runs, the two versions alternating, and each Rust figure the fastest
+of three `oracle --bench` runs taken straight after. The machine was busy (load average 11–18 on 16 cores), so read
+the two Cyrius columns against each other and take the ratios to Rust as rough. The tables below keep the figures of
+the release that measured them.
+
+| Bench | 1.0.2 | 1.1.0 | 1.1.0 / 1.0.2 | Rust | 1.1.0 / Rust |
+|---|---|---|---|---|---|
+| `rect_new` | 13 ns | 13 ns | 1.00 | | |
+| `rect_contains_point` | 26 ns | 21 ns | 0.81 | | |
+| `rect_intersects` | 44 ns | 33 ns | 0.75 | | |
+| `xml_escape_plain` | 138 ns | 69 ns | 0.50 | | |
+| `xml_escape_special` | 1.07 µs | 0.78 µs | 0.72 | | |
+| `xml_escape_long` | 10.25 µs | 3.38 µs | 0.33 | | |
+| `suggest_redactions_clean` | 3.01 µs | 1.65 µs | 0.55 | | |
+| `suggest_redactions_pii` | 3.28 µs | 1.77 µs | 0.54 | | |
+| `suggest_redactions_long` | 279 µs | 150 µs | 0.54 | | |
+| `extract_text_regions_64k` | 556 µs | 170 µs | 0.31 | | |
+| `render_to_image_64x64` | 1.18 ms | 0.36 ms | 0.31 | | |
+| `render_to_image_512_bmp` | 13.4 ms | 8.22 ms | 0.61 | | |
+| `to_svg_100` | 230 µs | 135 µs | 0.59 | | |
+| `history_record` | 14.6 µs | 12.2 µs | 0.83 | 15 µs | 0.8× |
+| `history_list_1000` | 8.77 ms | 4.22 ms | 0.48 | 0.875 ms | 4.8× |
+| `history_get_1000` | 7.14 ms | 3.10 ms | 0.43 | 0.383 ms | 8.1× |
+| `history_delete_miss_1000` | 7.60 ms | 3.18 ms | 0.42 | 0.478 ms | 6.7× |
+| `capture_parse_1mb` | 18.9 ms | 2.49 ms | 0.13 | 0.187 ms | 13× |
+| `encode_png_512` | 55.4 ms | 21.7 ms | 0.39 | 6.74 ms | 3.2× |
+| `encode_bmp_512` | 2.52 ms | 2.09 ms | 0.83 | 1.73 ms | 1.2× |
+| `encode_jpeg_512` | 32.4 ms | 24.1 ms | 0.75 | 7.95 ms | 3.0× |
+| `decode_png_512` | 18.2 ms | 9.94 ms | 0.55 | 1.16 ms | 8.6× |
+| `decode_jpeg_512` | 17.3 ms | 12.2 ms | 0.71 | 1.66 ms | 7.4× |
+| `convert_format_png_to_jpeg_512` | 50.3 ms | 34.1 ms | 0.68 | 9.23 ms | 3.7× |
+| `mcp_tools_list` | 34.6 µs | 10.7 µs | 0.31 | | |
+| `mcp_annotate_8x8` | 291 µs | 94.7 µs | 0.33 | | |
+| `mcp_history_list` | 119 µs | 53.6 µs | 0.45 | | |
+| `mcp_stdio_floor` | 13.8 µs | 11.5 µs | 0.83 | 13 µs | 0.9× |
+| `mcp_tools_list_stdio` | 45.7 µs | 22.4 µs | 0.49 | 60 µs | 0.4× |
+| `mcp_annotate_8x8_stdio` | 315 µs | 120 µs | 0.38 | 71 µs | 1.7× |
+| `mcp_history_list_stdio` | 140 µs | 56.9 µs | 0.41 | 47 µs | 1.2× |
+
+The rows without a Rust figure have Rust's criterion median in the sections below, taken on another day. No bench is
+slower than in 1.0.2. Most of the gain is the toolchain's and the libraries': the compiler, sankoch's deflate and
+inflate, and bayan's parser. In selah itself the PNG filter now scores and writes a row eight bytes at a time. For one
+256 × 256 RGBA frame, the size soorat measures, the filter takes 3.8 ms where it took 9.6 ms, and the whole PNG 20.2 ms
+where it took 45.7 ms (the fastest of five alternating runs, each version with its own toolchain).
 
 | Bench | Rust | Cyrius | Ratio | Milestone | Notes |
 |---|---|---|---|---|---|
@@ -91,9 +140,10 @@ What M6 changed, each measured before and after on the same bench:
 - The JSON string writer (`_sl_json_str`, behind every JSON selah writes) finds plain runs a word at a time and
   assembles its output in a 4 KiB chunk; it called the builder once per byte. The 782-byte history payload: 16.9 →
   9.15 µs. 64 KiB of plain text: 1.31 → 0.285 ms.
-- The scratch arena keeps one spare 64 KiB chunk between calls. The freelist maps anything over 4 KiB afresh, so
-  each call mapped and unmapped a chunk (6.2 µs) and faulted its pages in again (~2 µs a page); now 0.18 µs. The
-  annotate arguments' parse: 17.6 → 11.0 µs. The MCP calls in process: annotate 280 → 257 µs, history 112 → 103 µs.
+- The scratch arena keeps one spare 64 KiB chunk between calls (until 1.1.0: cyrius 6.7.22's freelist keeps such a
+  block itself). The freelist mapped anything over 4 KiB afresh, so each call mapped and unmapped a chunk (6.2 µs) and
+  faulted its pages in again (~2 µs a page); now 0.18 µs. The annotate arguments' parse: 17.6 → 11.0 µs. The MCP calls
+  in process: annotate 280 → 257 µs, history 112 → 103 µs.
 - The MCP outputs and `CaptureClient::save_to_file` stay atomic but drop the fsync (ADR 0002 #18): 28.7 → 0.76 ms
   a file.
 - The M5 rows re-measured with these changes show no regression (`history_record` 13.6 µs, `history_list_1000`

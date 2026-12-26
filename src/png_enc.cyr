@@ -10,8 +10,9 @@
 # Integer and deterministic, so every target writes the same bytes. Encoded bytes are never compared with Rust's
 # (port plan §4 class R): the round trip is, under chitra and under Rust's decoder.
 #
-# Differences from kii: the buffers are on the freelist and the working ones are freed (port plan D10), and the
-# size limit is selah's (the caller has already bounded the image by MAX_DECODE_ALLOC).
+# Differences from kii: the buffers are on the freelist and the working ones are freed (port plan D10); the filtered
+# rows are held to half of ALLOC_MAX (1 GiB), the most a caller of selah_encode_rgba can ask for; and the filters work
+# on eight bytes at a time (below).
 
 # Writes v as four big-endian bytes at p.
 fn _sl_be32(p, v): i64 {
@@ -47,141 +48,169 @@ fn _sl_png_paeth(a, b, c): i64 {
     return c;
 }
 
-# The filter heuristic's score of a filtered byte, |byte| read as signed: v for v < 128, else 256 - v. Built once.
-var _sl_png_abs: u8[256];
-var _sl_png_abs_ready = 0;
+# ---------------------------------------------------------------- eight bytes at a time
+#
+# The filters work on the eight bytes of a word at once (SWAR), each byte in its own lane: no operation below carries
+# or borrows from one lane into the next.
 
-fn _sl_png_abs_init(): i64 {
-    if (_sl_png_abs_ready == 1) { return 0; }
-    var v = 0;
-    while (v < 256) {
-        var a = v;
-        if (a >= 128) { a = 256 - a; }
-        store8(&_sl_png_abs + v, a);
-        v = v + 1;
-    }
-    _sl_png_abs_ready = 1;
+const _SL_LANE_TOP = 0x8080808080808080;
+const _SL_LANE_LOW7 = 0x7F7F7F7F7F7F7F7F;
+const _SL_LANE_ONE = 0x0101010101010101;
+const _SL_LANE_EVEN = 0x00FF00FF00FF00FF;
+
+# x - y in each byte, modulo 256.
+#must_use
+#inline
+fn _sl_lane_sub(x, y): i64 {
+    return ((x | _SL_LANE_TOP) - (y & _SL_LANE_LOW7)) ^ ((x ^ y ^ -1) & _SL_LANE_TOP);
+}
+
+# floor((x + y) / 2) in each byte.
+#must_use
+#inline
+fn _sl_lane_avg(x, y): i64 {
+    return (x & y) + (((x ^ y) >> 1) & _SL_LANE_LOW7);
+}
+
+# The filter heuristic's score of a word of filtered bytes: the sum of |byte|, each read as signed (at most 128).
+#must_use
+#inline
+fn _sl_lane_score(v): i64 {
+    var neg = (v >> 7) & _SL_LANE_ONE;
+    var m = (v ^ (neg * 255)) + neg;
+    return (((m & _SL_LANE_EVEN) + ((m >> 8) & _SL_LANE_EVEN)) * 0x0001000100010001) >> 48;
+}
+
+# The Paeth predictor of four bytes in 16-bit lanes (a: left, b: above, c: above left). |p - a| = |b - c|,
+# |p - b| = |a - c| and |p - c| = |a + b - 2c| are taken from differences biased to stay positive in their lane.
+#must_use
+fn _sl_paeth_even(a, b, c): i64 {
+    var db = (b | 0x0100010001000100) - c;
+    var da = (a | 0x0100010001000100) - c;
+    var dc = da + db;
+    var nb = ((db >> 8) & 0x0001000100010001) ^ 0x0001000100010001;
+    var na = ((da >> 8) & 0x0001000100010001) ^ 0x0001000100010001;
+    var nc = ((dc >> 9) & 0x0001000100010001) ^ 0x0001000100010001;
+    var pa = ((db ^ (nb * 0x1FF)) + nb) & _SL_LANE_EVEN;
+    var pb = ((da ^ (na * 0x1FF)) + na) & _SL_LANE_EVEN;
+    var pc = ((dc ^ (nc * 0x3FF)) + nc) & 0x01FF01FF01FF01FF;
+    # A lane's top bit is set where the second is at least the first.
+    var top = 0x8000800080008000;
+    var pick_a = ((((pb | top) - pa) & ((pc | top) - pa) & top) >> 15) * 255;
+    var pick_b = ((((pc | top) - pb) & top) >> 15) * 255;
+    var bc = c ^ ((b ^ c) & pick_b);
+    return bc ^ ((a ^ bc) & pick_a);
+}
+
+# The Paeth predictor of eight bytes.
+#must_use
+#inline
+fn _sl_paeth_word(a, b, c): i64 {
+    var even = _sl_paeth_even(a & _SL_LANE_EVEN, b & _SL_LANE_EVEN, c & _SL_LANE_EVEN);
+    var odd = _sl_paeth_even((a >> 8) & _SL_LANE_EVEN, (b >> 8) & _SL_LANE_EVEN, (c >> 8) & _SL_LANE_EVEN);
+    return even | (odd << 8);
+}
+
+# What filter f predicts for the byte x at i of a row, from its neighbours a (left), b (above) and c (above left).
+#must_use
+fn _sl_png_predict(f, a, b, c): i64 {
+    if (f == 1) { return a; }
+    if (f == 2) { return b; }
+    if (f == 3) { return (a + b) >> 1; }
+    if (f == 4) { return _sl_png_paeth(a, b, c); }
     return 0;
 }
 
-# Writes row `cur` filtered by filter f into o (the filter-type byte first), with `prev` the row above.
+# As _sl_png_predict, for the eight bytes of a word.
+#must_use
+fn _sl_png_predict_word(f, a, b, c): i64 {
+    if (f == 1) { return a; }
+    if (f == 2) { return b; }
+    if (f == 3) { return _sl_lane_avg(a, b); }
+    if (f == 4) { return _sl_paeth_word(a, b, c); }
+    return 0;
+}
+
+# Writes row `cur` filtered by filter f into o (the filter-type byte first), with `prev` the row above. The first
+# pixel has no left neighbour (a = c = 0).
 fn _sl_png_write_row(o, cur, prev, stride, f): i64 {
     store8(o, f);
     o = o + 1;
+    if (f == 0) {
+        memcpy(o, cur, stride);
+        return 0;
+    }
     var i = 0;
-    if (f == 0) { memcpy(o, cur, stride); }
-    if (f == 1) {
-        while (i < 4) {
-            store8(o + i, load8(cur + i));
-            i = i + 1;
-        }
-        while (i < stride) {
-            store8(o + i, (load8(cur + i) - load8(cur + i - 4)) & 255);
-            i = i + 1;
-        }
+    while (i < 4) {
+        store8(o + i, load8(cur + i) - _sl_png_predict(f, 0, load8(prev + i), 0));
+        i = i + 1;
     }
-    if (f == 2) {
-        while (i < stride) {
-            store8(o + i, (load8(cur + i) - load8(prev + i)) & 255);
-            i = i + 1;
-        }
+    while (i + 8 <= stride) {
+        var p = _sl_png_predict_word(f, load64(cur + i - 4), load64(prev + i), load64(prev + i - 4));
+        store64(o + i, _sl_lane_sub(load64(cur + i), p));
+        i = i + 8;
     }
-    if (f == 3) {
-        while (i < 4) {
-            store8(o + i, (load8(cur + i) - (load8(prev + i) >> 1)) & 255);
-            i = i + 1;
-        }
-        while (i < stride) {
-            store8(o + i, (load8(cur + i) - ((load8(cur + i - 4) + load8(prev + i)) >> 1)) & 255);
-            i = i + 1;
-        }
-    }
-    if (f == 4) {
-        while (i < 4) {
-            store8(o + i, (load8(cur + i) - load8(prev + i)) & 255);
-            i = i + 1;
-        }
-        while (i < stride) {
-            var pv = _sl_png_paeth(load8(cur + i - 4), load8(prev + i), load8(prev + i - 4));
-            store8(o + i, (load8(cur + i) - pv) & 255);
-            i = i + 1;
-        }
+    while (i < stride) {
+        store8(o + i, load8(cur + i) - _sl_png_predict(f, load8(cur + i - 4), load8(prev + i), load8(prev + i - 4)));
+        i = i + 1;
     }
     return 0;
 }
 
 # The filtered scanlines of the w × h RGBA8 image at `rgba` into `dst` (h × (1 + 4w) bytes), each row by the filter
-# with the least sum of |byte| (a byte read as signed). One pass scores all five filters; the first pixel of a row
-# has no left neighbour (a = c = 0) and is scored apart, so the main loop has no edge test; the first row's "row
-# above" is zeros, as the specification defines it. Paeth's distances are taken in their reduced forms
-# (|p - a| = |b - c|, |p - b| = |a - c|, |p - c| = |a + b - 2c|). A second pass writes the winner. Returns 0, or -1
-# when the zero row cannot be allocated.
+# with the least sum of |byte| (a byte read as signed), the lowest-numbered one on a tie. One pass scores all five
+# filters; the first pixel of a row has no left neighbour (a = c = 0) and is scored apart, and so are the last four
+# bytes of a row of even width; the first row's "row above" is zeros, as the specification defines it. A second pass
+# writes the winner. Returns 0, or -1 when the zero row cannot be allocated.
 fn _sl_png_filter_rows(rgba, w, h, dst): i64 {
-    _sl_png_abs_init();
-    var ab = &_sl_png_abs;
     var stride = w * 4;
     var zero = fl_calloc(stride);
     if (zero == 0) { return -1; }
+    var s: i64[5];
     var y = 0;
     while (y < h) {
         var cur = rgba + y * stride;
         var prev = zero;
         if (y > 0) { prev = cur - stride; }
-        var s0 = 0;
-        var s1 = 0;
-        var s2 = 0;
-        var s3 = 0;
-        var s4 = 0;
-        var i = 0;
-        while (i < 4) {
-            var x0 = load8(cur + i);
-            var b0 = load8(prev + i);
-            var sx = load8(ab + x0);
-            s0 = s0 + sx;
-            s1 = s1 + sx;
-            s2 = s2 + load8(ab + ((x0 - b0) & 255));
-            s3 = s3 + load8(ab + ((x0 - (b0 >> 1)) & 255));
-            s4 = s4 + load8(ab + ((x0 - b0) & 255));
-            i = i + 1;
+        var x0 = load32(cur);
+        var b0 = load32(prev);
+        var s0 = _sl_lane_score(x0);
+        var s1 = s0;
+        var s2 = _sl_lane_score(_sl_lane_sub(x0, b0));
+        var s3 = _sl_lane_score(_sl_lane_sub(x0, _sl_lane_avg(0, b0)));
+        var s4 = s2;
+        var i = 4;
+        while (i + 8 <= stride) {
+            var x = load64(cur + i);
+            var a = load64(cur + i - 4);
+            var b = load64(prev + i);
+            s0 = s0 + _sl_lane_score(x);
+            s1 = s1 + _sl_lane_score(_sl_lane_sub(x, a));
+            s2 = s2 + _sl_lane_score(_sl_lane_sub(x, b));
+            s3 = s3 + _sl_lane_score(_sl_lane_sub(x, _sl_lane_avg(a, b)));
+            s4 = s4 + _sl_lane_score(_sl_lane_sub(x, _sl_paeth_word(a, b, load64(prev + i - 4))));
+            i = i + 8;
         }
-        while (i < stride) {
-            var x = load8(cur + i);
-            var a = load8(cur + i - 4);
-            var b = load8(prev + i);
-            var c = load8(prev + i - 4);
-            s0 = s0 + load8(ab + x);
-            s1 = s1 + load8(ab + ((x - a) & 255));
-            s2 = s2 + load8(ab + ((x - b) & 255));
-            s3 = s3 + load8(ab + ((x - ((a + b) >> 1)) & 255));
-            var pa = b - c;
-            if (pa < 0) { pa = -pa; }
-            var pb = a - c;
-            if (pb < 0) { pb = -pb; }
-            var pc = a + b - c - c;
-            if (pc < 0) { pc = -pc; }
-            var pr = c;
-            if (pb <= pc) { pr = b; }
-            if (pa <= pb && pa <= pc) { pr = a; }
-            s4 = s4 + load8(ab + ((x - pr) & 255));
-            i = i + 1;
+        if (i < stride) {
+            var xt = load32(cur + i);
+            var at = load32(cur + i - 4);
+            var bt = load32(prev + i);
+            s0 = s0 + _sl_lane_score(xt);
+            s1 = s1 + _sl_lane_score(_sl_lane_sub(xt, at));
+            s2 = s2 + _sl_lane_score(_sl_lane_sub(xt, bt));
+            s3 = s3 + _sl_lane_score(_sl_lane_sub(xt, _sl_lane_avg(at, bt)));
+            s4 = s4 + _sl_lane_score(_sl_lane_sub(xt, _sl_paeth_word(at, bt, load32(prev + i - 4))));
         }
+        s[0] = s0;
+        s[1] = s1;
+        s[2] = s2;
+        s[3] = s3;
+        s[4] = s4;
         var f = 0;
-        var best = s0;
-        if (s1 < best) {
-            f = 1;
-            best = s1;
-        }
-        if (s2 < best) {
-            f = 2;
-            best = s2;
-        }
-        if (s3 < best) {
-            f = 3;
-            best = s3;
-        }
-        if (s4 < best) {
-            f = 4;
-            best = s4;
+        var k = 1;
+        while (k < 5) {
+            if (s[k] < s[f]) { f = k; }
+            k = k + 1;
         }
         _sl_png_write_row(dst + y * (stride + 1), cur, prev, stride, f);
         y = y + 1;
@@ -204,8 +233,8 @@ fn _sl_png_encode(rgba, w, h, len_out): i64 {
         fl_free(filt);
         return 0;
     }
-    # Deflate's worst case is stored blocks: 5 bytes a 65,535, plus the zlib header and the Adler-32.
-    var cap = raw + (raw / 65535 + 1) * 5 + 64;
+    # The most sankoch can write for pixels that do not compress. It is more than zlib's stored blocks would need.
+    var cap = zlib_compress_bound(raw);
     var z = fl_alloc(cap);
     if (z == 0) {
         fl_free(filt);

@@ -29,7 +29,6 @@ include "src/annotate.cyr"
 include "src/selah.cyr"
 include "src/history.cyr"
 include "src/http.cyr"
-include "src/spawn.cyr"
 include "src/capture_local.cyr"
 include "src/capture.cyr"
 include "src/daimon.cyr"
@@ -1955,19 +1954,13 @@ fn _par_mime_row(): i64 {
 
 fn _par_exit_status_row(): i64 {
     var raw = _pc_tok_num(2, 0);
-    var spb: i64[7];
-    var sp: *SlSpawn = _sl_as_spawn(&spb);
-    sp.code = 0;
-    sp.signal = 0;
-    sp.core = 0;
-    if ((raw & 127) == 0) {
-        sp.code = (raw >> 8) & 255;
-    } else {
-        sp.signal = raw & 127;
-        if ((raw & 128) != 0) { sp.core = 1; }
-    }
+    var code = 0;
+    var signal = raw & 127;
+    var core = 0;
+    if (signal == 0) { code = (raw >> 8) & 255; }
+    if (signal != 0 && (raw & 128) != 0) { core = 1; }
     var sb = str_builder_new();
-    _sl_exit_status_fmt(sb, sp);
+    _sl_exit_status_fmt(sb, code, signal, core);
     var out = str_builder_new();
     _pc_put_sstr(out, str_builder_build(sb));
     return _pc_check_out(str_builder_build(out));

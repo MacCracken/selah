@@ -4,12 +4,21 @@
 # body by Content-Length), keeps the raw bytes, answers, and closes. Modes:
 #   0  answer `HTTP/1.1 <status> X` with Content-Type application/json, Content-Length and Connection: close;
 #   1  never answer: hold the connection until the client gives up (a timeout test);
-#   2  send `body` as the whole raw response (framing tests).
+#   2  send `body` as the whole raw response (framing tests);
+#   3  send `body` as the start of a raw response, then nothing: hold the connection as mode 1 does (a stalled answer);
+#   4  accept the connection and read nothing from it for 1.5 s, then close (a request that cannot be written);
+#   5  answer as mode 0, but a request body over 1 MiB with 413, and then serve one connection more: hoosh with a limit
+#      of 1 MiB. `first` keeps the length of the body refused;
+#   6  as mode 5, but a body over 1 MiB is refused from its head and the connection closed with the body unread, as
+#      hoosh before 2.13.2 does: the client's connection is reset while it is sending;
+#   7  answer as mode 0 one connection after another, until a request without a body has been answered;
+#   8  hold a request with a body over 1 MiB unanswered until its client gives up, then serve one connection more, as
+#      mode 0.
 # The listener gives up after 60 s with no client (a test whose request is refused before it is sent still ends; the
 # slow paths, like the OCR downscale under qemu, take several seconds before they connect).
 
 struct SlMock { lfd: i64; port: i64; status: i64; body: i64; blen: i64; raw: i64; rawlen: i64; thread: i64;
-    mode: i64; }
+    mode: i64; first: i64; buf: i64; }
 
 #must_use
 fn _mock_as(p): *SlMock {
@@ -69,12 +78,23 @@ fn _mock_find_header(p, he, name): (i64, i64) {
 
 # The server thread.
 fn _mock_thread(arg): i64 {
-    var m: *SlMock = _mock_as(arg);
+    while (_mock_serve_one(_mock_as(arg)) == 1) { }
+    return 0;
+}
+
+# Serves one connection. 1 when there is another to serve, else 0. The first 64 KiB of a request go to the buffer that
+# _mock_serve_mode took, so a test that refuses the client's allocations does not reach the server's.
+fn _mock_serve_one(m: *SlMock): i64 {
     var at, cfd = sock_accept(m.lfd);
     if (is_err_result(at) == 1) { return 0; }
+    if (m.mode == 4) {
+        sleep_ms(1500);
+        sock_close(cfd);
+        return 0;
+    }
     sock_set_recv_timeout(cfd, 5, 0);
     var cap = 65536;
-    var buf = fl_alloc(cap);
+    var buf = m.buf;
     var n = 0;
     var want = -1;
     while (want < 0 || n < want) {
@@ -82,6 +102,7 @@ fn _mock_thread(arg): i64 {
             var nb = fl_alloc(cap * 2);
             memcpy(nb, buf, n);
             fl_free(buf);
+            m.buf = 0;
             buf = nb;
             cap = cap * 2;
         }
@@ -99,12 +120,14 @@ fn _mock_thread(arg): i64 {
                     k = k + 1;
                 }
                 want = he + 4 + cl;
+                if ((m.mode == 6 || m.mode == 8) && cl > 1048576) { break; }
             }
         }
     }
     m.raw = buf;
     m.rawlen = n;
-    if (m.mode == 1) {
+    if (m.mode == 3) { sock_send_all(cfd, m.body, m.blen); }
+    if (m.mode == 1 || m.mode == 3) {
         # Hold the connection open, answering nothing, until the client closes it or 5 s pass.
         var hold: u8[64];
         var ht, hn = sock_recv(cfd, &hold, 64);
@@ -116,9 +139,27 @@ fn _mock_thread(arg): i64 {
         sock_close(cfd);
         return 0;
     }
+    var refused = 0;
+    var sent = want - _mock_head_end(buf, n) - 4;
+    if ((m.mode == 5 || m.mode == 6) && sent > 1048576) {
+        refused = 1;
+        m.first = sent;
+    }
+    if (m.mode == 8 && sent > 1048576) {
+        var more = 1;
+        while (more > 0) {
+            var gt, gn = sock_recv(cfd, buf, 65536);
+            more = gn;
+            if (is_err_result(gt) == 1) { more = 0; }
+        }
+        sock_close(cfd);
+        return 1;
+    }
+    var status = m.status;
+    if (refused == 1) { status = 413; }
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "HTTP/1.1 ");
-    str_builder_add_int(sb, m.status);
+    str_builder_add_int(sb, status);
     str_builder_add_cstr(sb, " X\r\nContent-Type: application/json\r\nContent-Length: ");
     str_builder_add_int(sb, m.blen);
     str_builder_add_cstr(sb, "\r\nConnection: close\r\n\r\n");
@@ -126,7 +167,13 @@ fn _mock_thread(arg): i64 {
     sock_send_all(cfd, str_data(head), str_len(head));
     if (m.blen > 0) { sock_send_all(cfd, m.body, m.blen); }
     sock_close(cfd);
-    return 0;
+    # Another connection starts with 64 KiB again.
+    if (refused == 1 && m.buf == 0) {
+        fl_free(buf);
+        m.buf = fl_alloc(65536);
+    }
+    if (m.mode == 7 && sent != 0) { return 1; }
+    return refused;
 }
 
 # Starts a server in `mode` that answers `status` with body[0..blen). 0 when no socket could be had.
@@ -134,6 +181,12 @@ fn _mock_serve_mode(mode, status, body, blen): *SlMock {
     var m: *SlMock = _mock_as(fl_calloc(sizeof(SlMock)));
     var st, fd = tcp_socket();
     if (is_err_result(st) == 1) { return 0; }
+    # A small receive buffer (SO_RCVBUF, which an accepted connection inherits), so a request nobody reads fills it.
+    if (mode == 4) {
+        var rb: u8[8];
+        store32(&rb, 4096);
+        sys_setsockopt(fd, 1, 8, &rb, 4);
+    }
     var bt, bv = sock_bind(fd, INADDR_LOOPBACK(), 0);
     if (is_err_result(bt) == 1) { return 0; }
     var lt, lv = sock_listen(fd, 4);
@@ -149,6 +202,7 @@ fn _mock_serve_mode(mode, status, body, blen): *SlMock {
     m.body = body;
     m.blen = blen;
     m.mode = mode;
+    m.buf = fl_alloc(65536);
     m.thread = thread_create(&_mock_thread, m);
     return m;
 }
@@ -165,6 +219,15 @@ fn _mock_url(m: *SlMock): i64 {
     str_builder_add_cstr(sb, "http://127.0.0.1:");
     str_builder_add_int(sb, m.port);
     return str_data(str_builder_build(sb));
+}
+
+# A server that answers with a raw head, `head` (NUL-terminated), and a body of `n` bytes of 'x', as mode 2 sends it.
+fn _mock_serve_raw(head, n): *SlMock {
+    var hl = strlen(head);
+    var p = fl_alloc(hl + n);
+    memcpy(p, head, hl);
+    memset(p + hl, 120, n);
+    return _mock_serve_mode(2, 0, p, hl + n);
 }
 
 # Waits for the server thread to end and closes the listener (Rust: rx.recv()).

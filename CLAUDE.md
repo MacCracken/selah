@@ -24,8 +24,9 @@ PII detection, OCR through hoosh, a screenshot history, and the MCP tools that e
 
 ## Consumers
 
-taswir (GUI/CLI app), aethersafta (compositing), kiran (game engine, planned). None is in Cyrius yet; Rust consumers
-stay on the Rust 0.30.x line.
+soorat (renderer: its screenshots take the core bundle), taswir (GUI/CLI app), aethersafta (compositing), kiran (game
+engine). Who is on which version is in [`state.md`](docs/development/state.md). Rust consumers stay on the Rust 0.30.x
+line.
 
 ## Architecture (Cyrius, as the port plan lays it out)
 
@@ -47,8 +48,8 @@ selah/src/
 ├── raster.cyr     pixel drawing over ranga blend_row      annotate.cyr  canvas, layers, SVG
 ├── fsutil.cyr     bounded reads, atomic writes, private permissions
 ├── history.cyr    JSONL history with xflock
-├── http.cyr       sandhi client wrapper          spawn.cyr     spawn with stdin (clipboard)
-├── capture_local.cyr  save_to_file, session detection, clipboard (no HTTP: in the core bundle too)
+├── http.cyr       sandhi client wrapper
+├── capture_local.cyr  save_to_file, session detection, clipboard over `exec_feed` (no HTTP: in the core bundle too)
 ├── capture.cyr    CaptureClient's daimon calls (over http.cyr)
 ├── daimon.cyr     DaimonClient, HooshClient (retargeted to the live Cyrius services)
 ├── selah.cyr      facade: annotate_image, redact_image, decode_image_data
@@ -67,8 +68,8 @@ A module used by the core bundle never calls into http, capture or daimon.
 | Image encode | selah's own `png_enc` / `bmp_enc` / `jpeg_enc` (chitra is decode-only by policy) | — |
 | Pixel blending | ranga (`blend_row`) | manual blend math |
 | MCP protocol | bote (`dist/bote.cyr`, optional) | custom JSON-RPC |
-| HTTP | sandhi (stdlib fold), always with `read_ms` + `write_ms` beside `total_ms` | raw sockets |
-| JSON, base64 | bayan (stdlib fold) | `#derive(Serialize)` until its open issues close |
+| HTTP | sandhi (stdlib fold), always with `total_ms` and `connect_ms` | raw sockets |
+| JSON, base64 | bayan (stdlib fold) | `#derive(Serialize)`: its reader accepts what serde refuses |
 | zlib, CRC-32 | sankoch, via chitra's `dist/sankoch-zlib.cyr` | the full sankoch fold |
 | Geometry | local `SlRect` (hisab has no 2D rect) | — |
 

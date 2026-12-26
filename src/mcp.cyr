@@ -1,8 +1,8 @@
-# mcp.cyr — selah's MCP server: five tools over stdio, on bote 3.8.15 (Rust: rust-old/src/mcp.rs).
+# mcp.cyr — selah's MCP server: five tools over stdio, on bote 3.9.0 (Rust: rust-old/src/mcp.rs).
 #
 # Port plan M6, D13. In the `[lib.mcp]` profile only (dist/selah-mcp.cyr); a consumer of it declares bote itself.
 #   - The tools keep Rust's names, descriptions and input schemas (each given to bote as its JSON), and selah_ocr and
-#     selah_history keep their read-only annotations, which bote 3.8.15 sends in tools/list (Rust's bote 0.92 dropped
+#     selah_history keep their read-only annotations, which bote 3.x sends in tools/list (Rust's bote 0.92 dropped
 #     them; ADR 0002 #24).
 #   - A handler answers as Rust's did: a CallToolResult `{"content":[{"text":<payload>,"type":"text"}]}` whose payload
 #     is the JSON Rust built with `json!` and printed with serde_json (keys in byte order), or
@@ -13,9 +13,9 @@
 #     as the user running it. Outputs are written atomically and 0600, without an fsync (ADR 0002 #18).
 #   - selah_ocr's `hoosh` engine goes through the retargeted HooshClient (D2), configured with
 #     selah_mcp_set_hoosh_config (hoosh needs a model; ADR 0002 #24).
-#   - UPSTREAM(L23): bote's stdio reads a request of at most 128 KiB (its STDIO_BUF_SIZE, which has no setter), where
-#     Rust's reader had no limit. One selah_annotate call over stdio fits about 1,950 bare rectangles, or about 980
-#     annotations with a colour and text, of the 10,000 it accepts (ADR 0002 #25).
+#   - A request over stdio is one line of at most 4 MiB, where Rust's reader had no limit: the 10,000 annotations
+#     selah_annotate accepts fit, at up to about 400 bytes each (ADR 0002 #25). bote's buffer grows to a long line
+#     only when one arrives.
 # One server per process: the handlers have no context argument (bote's ABI), so the API URL, the history store and
 # the hoosh configuration are module state, set by selah_mcp_dispatcher.
 
@@ -23,6 +23,8 @@ const SL_MAX_INPUT_FILE_BYTES = 268435456;
 const SL_MAX_ANNOTATIONS = 10000;
 const _SL_MAX_HISTORY_LIMIT = 1000;
 const _SL_DEFAULT_HISTORY_LIMIT = 20;
+# The longest request line stdio takes, its newline included; bote's own default is 128 KiB.
+const _SL_MCP_MAX_LINE_BYTES = 4194304;
 
 var _sl_mcp_api_url = 0;
 var _sl_mcp_history = 0;
@@ -559,7 +561,7 @@ fn _sl_mcp_capture(args, out): i64 {
         _sl_uuid_v4(&id);
         var ext = selah_image_format_extension(format);
         var e = SlHistoryEntry_new(&id, str_data(saved), str_len(saved), secs, nanos, str_data(source),
-            str_len(source), resp.width, resp.height, ext, strlen(ext));
+          str_len(source), resp.width, resp.height, ext, strlen(ext));
         var hd = 0;
         var ht, hv = SlHistoryStore_record(_sl_mcp_history, e, &hd);
         if (is_err_result(ht) == 1) { _sl_log_warn("failed to record capture in history"); }
@@ -1322,6 +1324,12 @@ fn selah_mcp_dispatcher(api_url, history): i64 {
     return d;
 }
 
+# Serves `dispatcher` over stdin and stdout until stdin closes. What bote's transport returns: negative when it failed.
+fn _sl_mcp_stdio(dispatcher): i64 {
+    transport_stdio_with_max_line(_SL_MCP_MAX_LINE_BYTES);
+    return transport_stdio_run(dispatcher);
+}
+
 # Runs the MCP server over stdio until stdin closes (Rust: run_server). Captures are recorded in the default
 # history store; when it cannot be opened, history is off and selah_history says so. Ok(0) or Err(SL_ERR_IO).
 fn selah_run_server(api_url, detail_out = 0): Result {
@@ -1335,7 +1343,7 @@ fn selah_run_server(api_url, detail_out = 0): Result {
     }
     var d = selah_mcp_dispatcher(api_url, store);
     _sl_log_kv(SK_INFO, "starting selah MCP server on stdio", "api_url", api_url);
-    var r = transport_stdio_run(d);
+    var r = _sl_mcp_stdio(d);
     if (r < 0) { return _sl_fail_cstr(SL_ERR_IO, detail_out, "the stdio transport failed"); }
     return Ok(0);
 }
