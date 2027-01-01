@@ -14,5 +14,6 @@ Selah processes screenshots which may contain sensitive information. Security-re
 - **MCP server** (`src/mcp.cyr`) — path traversal, input validation
 - **SVG output** (`src/annotate.cyr`) — XSS prevention via `selah_xml_escape`
 - **File I/O** (`src/history.cyr`, `src/fsutil.cyr`) — concurrent access, path handling
-- **Image encoding from raw pixels** (`selah_encode_rgba`, `src/codec.cyr`) — the size checks before a buffer is
-  allocated; the caller's buffer has to hold `w × h × 4` bytes, which selah cannot check
+- **Image encoding from raw pixels** (`selah_encode_rgba`, `src/codec.cyr`; `selah_encode_ico`, `src/ico_enc.cyr`) —
+  the size checks before a buffer is allocated; the caller's buffer, for an icon that of each picture, has to hold
+  `w × h × 4` bytes, which selah cannot check

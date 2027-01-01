@@ -583,7 +583,7 @@ and leaves when the upstream piece ships. The format is pravash's.
 | L3 | `src/spawn.cyr`: a spawn that writes stdin while draining stderr, SIGPIPE blocked and consumed through a signalfd | `lib/process.cyr` has `run`, `spawn` and `exec_capture`, but none feeds stdin (and the stdlib names no `rt_sigpending` / `rt_sigtimedwait`) | **filed** `../cyrius/docs/development/issues/2026-11-14-process-has-no-spawn-that-feeds-stdin.md` | the stdlib grows it. **Closed in 1.1.0**: `exec_feed` (cyrius 6.7.22), and `src/spawn.cyr` is gone. What differs is in ADR 0002 #23 |
 | L4 | a stable top-N or merge sort for `history::list` | `vec_sort_by` is introsort and not stable | cyrius `2026-11-11-no-stable-sort` | the stdlib has a stable sort. **Closed in 1.1.0**: `list` keeps its newest entries in `lib/heap.cyr`'s bounded heap (cyrius 6.7.21), whose comparator orders equal timestamps by line, so no sort is needed |
 | L5 | `src/rfc3339.cyr`: RFC 3339 with nanoseconds, chrono's AutoSi writer and its relaxed parser | `iso8601` / `iso8601_parse` are whole seconds only, with no offset but `Z` | **filed** `../cyrius/docs/development/issues/2026-11-14-chrono-rfc3339-has-no-fraction-or-offset.md` | `lib/chrono.cyr` covers it. **The writer closed in 1.1.0** (`rfc3339_fmt`, cyrius 6.7.22). The reader stays: `rfc3339_parse`, relaxed, refuses the one-digit fields, the Unicode whitespace and the U+2212 sign that chrono reads |
-| L6 | `src/png_enc.cyr`, `bmp_enc.cyr`, `jpeg_enc.cyr` | chitra is decode-only by policy, and no Cyrius encoder library exists | none. A sibling encoder package is the maintainer's call (§7) | an encoder package exists |
+| L6 | `src/png_enc.cyr`, `bmp_enc.cyr`, `jpeg_enc.cyr`, `ico_enc.cyr` | chitra is decode-only by policy, and no Cyrius encoder library exists | none. A sibling encoder package is the maintainer's call (§7) | an encoder package exists |
 | L7 | `src/geometry.cyr` | hisab has no 2D f32 rect | none: selah needs six operations | hisab grows a 2D rect |
 | L8 | the OCR downscale loop, and only OpenAI-compatible OCR models | hoosh's 1 MiB cap, and its image parts on other providers | **filed** `../hoosh/docs/development/issues/2026-11-14-selah-vision-image-parts-reach-only-openai-shaped-providers.md` | hoosh lands it. **Closed in 1.1.0**: hoosh sends images to every provider and takes 8 MiB since 2.13.2. selah asks within 8 MiB, and once more within 1 MiB when an older hoosh answers 413 or breaks the connection |
 | L9 | `CaptureClient` tested only against the mock server | daimon has no `/v1/screen/*` routes | **filed** `../daimon/docs/development/issues/2026-11-14-selah-screen-capture-routes.md` | daimon ships the routes |
@@ -610,7 +610,7 @@ around silently. That includes the probe results in M0 step 4 when they find one
 
 ## 7. After 1.0.0
 
-[`roadmap.md`](roadmap.md) schedules these (1.2.0–1.4.0) with the Rust roadmap's other open items.
+[`roadmap.md`](roadmap.md) schedules these (1.3.0–1.5.0) with the Rust roadmap's other open items.
 
 1. **WebP**, as a codec in selah or a sibling encoder package. Its parity follows ADR 0002's WebP row, and the Rust
    oracle covers it (`image` decodes lossy and lossless WebP and encodes lossless).

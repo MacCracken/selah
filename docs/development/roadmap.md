@@ -29,9 +29,22 @@ repository, with selah's measurement, unless the item says otherwise.
 - [ ] chitra: PNG decode speed (L18, `chitra/docs/development/issues/2026-11-14-decode-throughput-is-about-20x-rust-image.md`)
 - [ ] ranga: a bundle without ganita. selah calls only ranga's `blend_row`, but the bundle includes ganita, and since
   ganita 1.5.1 that is 53,152 B of tables in every compile, the core bundle's included. Not filed yet
+- [x] **1.2.0:** chitra 1.6.0, which reads icons: `tests/ico.tcyr` reads back whole files of `selah_encode_ico` with it
 - [ ] majra: a Windows (PE) build, without which the MCP bundle has none
 
-## 1.2.0 — the selah-side items, unblocked now
+## 1.2.0 — writing icons
+
+- [x] **Writing `.ico` files**, decided 2026-12-31 and next after the desktop's new pointers, as the second piece of the
+  AGNOS icon work: `selah_encode_ico`. Reading them is chitra's, from its 1.6.0 on
+  - One function takes several RGBA pictures and writes one file. `selah_encode_rgba` takes one picture, and an icon is
+    the same picture at several sizes
+  - Every picture goes in as a PNG, which `_sl_png_encode` writes already: what is new is the directory in front. A
+    side is 1 to 256, and 256 is written as 0
+  - The first file: the site icon of AGNOS, out of `agnosticos/docs/brand/agnos-icon-{16,32,64,256}.png`, written by
+    `docs/examples/png_to_ico.cyr`. ImageMagick and chitra 1.6.0 read each picture back equal to its PNG
+  - It stays out of `SL_FMT_*`, and capture, annotation and the MCP tools do not offer it: a screenshot is no icon
+
+## 1.3.0 — the selah-side items
 
 - [ ] **CMYK and YCCK JPEG.** chitra 1.4.0's `chitra_jpeg_decode_cmyk` returns the samples and the Adobe transform;
   selah converts them to RGB, approximate unless the file carries an ICC profile, measured against the CMYK
@@ -41,7 +54,7 @@ repository, with selah's measurement, unless the item says otherwise.
 - [ ] **MCP: optional path confinement** to an allowed root directory (Rust roadmap)
 - [ ] **MCP: a per-call rendering work budget** for `selah_annotate` (Rust roadmap)
 
-## 1.3.0 — the live services
+## 1.4.0 — the live services
 
 - [ ] **Capture against a live daimon** once its `/v1/screen/*` routes ship (L9,
   `daimon/docs/development/issues/2026-11-14-selah-screen-capture-routes.md`). If daimon's contract differs from
@@ -52,13 +65,13 @@ repository, with selah's measurement, unless the item says otherwise.
 - [ ] **Redaction that sees the pixels**: map OCR bounding boxes to PII matches, so `selah_redact` redacts text
   rendered in the image instead of failing closed (Rust roadmap)
 
-## 1.4.0 — WebP, and retiring the oracle
+## 1.5.0 — WebP, and retiring the oracle
 
 - [ ] **WebP decode and encode** (ADR 0002 #1), in selah or a sibling codec package; the Rust oracle covers it
   (`image` decodes lossy and lossless, encodes lossless)
 - [ ] **Remove `rust-old/`** once WebP is done or explicitly dropped and the corpus and its generator are archived
   (port plan §7)
-- [ ] **A shared encoder package** (L6): selah's PNG, BMP and JPEG writers, which aethersafta and kiran would
+- [ ] **A shared encoder package** (L6): selah's PNG, BMP, JPEG and ICO writers, which aethersafta and kiran would
   otherwise each carry. Where it lives is the maintainer's call
 
 ## Later (1.x)
@@ -75,4 +88,4 @@ Carried from the Rust roadmap (0.25–0.26); each needs a service API that does 
 - [ ] t-ron as MCP security middleware
 
 Dropped from the Rust roadmap: "adopt ranga for format I/O" (chitra decodes and selah encodes; the encoders' home is
-the 1.4.0 item above).
+the 1.5.0 item above).

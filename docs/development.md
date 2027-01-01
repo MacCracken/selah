@@ -17,6 +17,7 @@ process and its rules are in [`CLAUDE.md`](../CLAUDE.md); this guide is the how-
 | `src/` | the library, one module a file; `src/main.cyr` is the build-smoke stub |
 | `dist/selah.cyr`, `dist/selah-core.cyr`, `dist/selah-mcp.cyr` | the bundles consumers include (`cyrius distlib`); never edited by hand |
 | `tests/*.tcyr` | the ported Rust tests, a suite per module; `parity.tcyr` replays the golden corpus; `selah.tcyr` and `core_bundle.tcyr` include the bundles as a consumer does (`scripts/check_core_bundle.py` compiles the second with only a consumer's leaves) |
+| `docs/examples/` | programs that use selah as a consumer does; `scripts/check_ico_example.py` builds and runs `png_to_ico.cyr` |
 | `tests/mcp/` | the MCP suites, the MCP golden harness and benches; `test.cyml` prepends bote |
 | `tests/*.bcyr`, `tests/mcp/*.bcyr` | benchmarks |
 | `tests/golden/` | the golden corpus, **generated** by `scripts/oracle/` |
@@ -54,6 +55,7 @@ python3 -I scripts/surface_parity.py .     # every Rust pub item has a counterpa
 python3 -I scripts/rust_test_ledger.py . --check
 python3 -I scripts/check_readme_example.py .
 python3 -I scripts/check_core_bundle.py .  # the core bundle as a consumer compiles it: no sandhi, no warning
+python3 -I scripts/check_ico_example.py .  # docs/examples/png_to_ico.cyr: built, run, its icons read back in Python
 ```
 
 `cyrius audit` also requires a doc comment on every public function (no leading underscore) in `src/` and `tests/`,

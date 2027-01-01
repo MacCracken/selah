@@ -23,6 +23,8 @@ formats' specifications): accuracy is the bar, and Rust is the floor ([ADR 0003]
   addresses, with outward rounding so nothing leaks at the edges
 - **Codecs** — PNG, JPEG and BMP in (chitra) and out (selah's own encoders), from raw RGBA pixels too
   (`selah_encode_rgba`); format conversion
+- **Icons** — several RGBA pictures as one `.ico` file (`selah_encode_ico`), written and not read;
+  [`docs/examples/png_to_ico.cyr`](docs/examples/png_to_ico.cyr) makes one of PNG files
 - **Capture** — full screen, region and monitor capture through daimon, and the clipboard (`wl-copy` / `xclip`)
 - **OCR** — through hoosh's chat completions, the image downscaled when it is over hoosh's 8 MiB body limit
 - **Smart crop** — suggested crop regions
@@ -37,7 +39,7 @@ selah needs cyrius 6.7.23 or newer. In your `cyrius.cyml`:
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.1.0"
+tag = "1.2.0"
 modules = ["dist/selah.cyr"]
 ```
 
@@ -51,7 +53,7 @@ For the MCP server, take the `mcp` profile's bundle instead, and declare bote yo
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.1.0"
+tag = "1.2.0"
 modules = ["dist/selah-mcp.cyr"]
 
 [deps.bote]

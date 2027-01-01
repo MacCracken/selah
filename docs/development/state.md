@@ -5,11 +5,14 @@
 
 ## Version
 
-**1.1.0** in `VERSION`, ready for the maintainer's tag. It moves to cyrius 6.7.24 and the libraries released for it,
-takes up every upstream fix that selah had filed or worked around (the ledger's L1–L5, L8, L10, L19–L24), and adds
-`selah_encode_rgba` for soorat's screenshots. 1.0.2 (tagged) added a core bundle without the HTTP client
-(`dist/selah-core.cyr`, `[lib.core]`). 1.0.1 was 1.0.0, the Cyrius port
-(M0–M7), on chitra 1.4.1, which fixed the decoder defects and limits selah filed (port-parity §11). The Rust
+**1.2.0**, 2027-01-01: `selah_encode_ico`, which writes several RGBA pictures as one `.ico` file,
+`docs/examples/png_to_ico.cyr`, which makes one of PNG files, and chitra 1.6.0, which reads them. AGNOS's site icon is
+the first.
+
+1.1.0 moved to cyrius 6.7.24 and the libraries released for it, took up every upstream fix that selah had filed or
+worked around (the ledger's L1–L5, L8, L10, L19–L24), and added `selah_encode_rgba` for soorat's screenshots. 1.0.2
+(tagged) added a core bundle without the HTTP client (`dist/selah-core.cyr`, `[lib.core]`). 1.0.1 was 1.0.0, the Cyrius
+port (M0–M7), on chitra 1.4.1, which fixed the decoder defects and limits selah filed (port-parity §11). The Rust
 crate's final release, 0.30.0 (tag `0.30.0`, commit `1a494b4`), stays frozen in `rust-old/` as the reference oracle
 until WebP is ported or dropped (port plan §7). Accuracy is the bar, and Rust is the floor
 ([ADR 0003](../adr/0003-accuracy-is-the-bar.md)). Plan of record: [`selah-port-plan.md`](selah-port-plan.md).
@@ -36,8 +39,8 @@ until WebP is ported or dropped (port plan §7). Accuracy is the bar, and Rust i
 
 - Rust oracle: `rust-old/` (7,160 lines in `src/`, 289 tests), frozen; green from its new location (2026-11-14).
 - Cyrius: `src/` holds error, version_str, log, scratch, fmtf, json, uuid, rfc3339, geometry, the generated
-  debug_data, core, the generated ai_data, ai, png_enc, bmp_enc, jpeg_enc, codec, fsutil, raster, annotate, the selah
-  facade, history, http, capture_local, capture and daimon, bundled as `dist/selah.cyr` (`[lib]`), and mcp,
+  debug_data, core, the generated ai_data, ai, png_enc, bmp_enc, jpeg_enc, codec, ico_enc, fsutil, raster, annotate,
+  the selah facade, history, http, capture_local, capture and daimon, bundled as `dist/selah.cyr` (`[lib]`), and mcp,
   which the `[lib.mcp]` profile adds as `dist/selah-mcp.cyr` (about 10,000 lines in all, 470 of them generated
   tables). The `[lib.core]` profile leaves out the network clients (http, capture, daimon) as `dist/selah-core.cyr`,
   whose sidecar has no sandhi.
@@ -56,13 +59,16 @@ until WebP is ported or dropped (port plan §7). Accuracy is the bar, and Rust i
 
 ## Tests
 
-- `cyrius test` (18 units, 3 of them in `tests/mcp/`): `tests/parity.tcyr` (the golden corpus), the ported Rust tests
+- `cyrius test` (19 units, 3 of them in `tests/mcp/`): `tests/parity.tcyr` (the golden corpus), the ported Rust tests
   (`error`, `geometry`, `core`, `ai`, `codec`, `annotate`, `fsutil`, `integration`, `history`, `http`, `capture`,
-  `daimon` and `mcp`: 274 Rust tests and 14 doctests), and `selah.tcyr` and `core_bundle.tcyr` (the bundles, as a
-  consumer sees them). The HTTP tests run against a loopback mock server on a thread (`tests/mock_http.cyr`).
+  `daimon` and `mcp`: 274 Rust tests and 14 doctests), `ico` (the icon writer, which Rust has no counterpart of), and
+  `selah.tcyr` and `core_bundle.tcyr` (the bundles, as a consumer sees them). The HTTP tests run against a loopback
+  mock server on a thread (`tests/mock_http.cyr`).
 - `scripts/check_core_bundle.py` compiles `core_bundle.tcyr` with only a consumer's leaves. That compile is
   warning-free, with 122,184 B of static data, 8,888 B under the advisory (68,504 B at 1.0.2; ganita's tables are the
   difference).
+- `scripts/check_ico_example.py` builds the example program and reads its icons back in Python, which shares no code
+  with selah or chitra.
 - `tests/mcp/` (the MCP suites, the MCP golden harness, the `dist/selah-mcp.cyr` smoke test and the MCP benches) runs
   under a plain `cyrius test`: its `test.cyml` prepends bote. Under `--features mcp` every bote symbol would be
   defined twice.
@@ -88,7 +94,7 @@ Declared in `cyrius.cyml`, vendored in `lib/` and pinned in `cyrius.lock`:
 
 - stdlib: syscalls, string, alloc, str, fmt, io, fs, vec, hashmap, heap, math, float_text, tagged, result, freelist,
   chrono, random, process, thread, bayan, sandhi, sakshi
-- chitra 1.4.2 (brings sankoch 2.10.2's zlib profile), ranga 2.5.0
+- chitra 1.6.0 (brings sankoch 2.10.2's zlib profile), ranga 2.5.0
 - optional, feature `mcp`: bote 3.9.0 (brings libro 2.15.0, majra 2.13.1, patra 1.17.3, sigil 3.14.9)
 - test scope: assert, bench
 
@@ -110,7 +116,7 @@ soorat (its screenshot profile takes the core bundle, and has its own copies of 
 
 ## Next
 
-The maintainer tags `1.1.0`; soorat takes `selah_encode_rgba` from it. [`roadmap.md`](roadmap.md) schedules the rest:
-1.2.0 for the selah-side items unblocked now (CMYK conversion, a format-aware metadata scan, MCP path confinement and a
-render budget), 1.3.0 for the live services, 1.4.0 for WebP and retiring `rust-old/`. Each ledger row leaves when its
+soorat takes `selah_encode_rgba`, from 1.1.0 on. [`roadmap.md`](roadmap.md) schedules the rest: 1.3.0 for the
+selah-side items unblocked now (CMYK conversion, a format-aware metadata scan, MCP path confinement and a render
+budget), 1.4.0 for the live services, 1.5.0 for WebP and retiring `rust-old/`. Each ledger row leaves when its
 upstream fix lands.

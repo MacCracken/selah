@@ -23,6 +23,12 @@ fn main(): i64 {
     var pn = 0;
     var pt, png = selah_encode_rgba(img.pixels, 4, 4, SL_FMT_PNG, SL_JPEG_QUALITY, &pn);
     assert(is_ok(pt) == 1 && load8(png) == 137, "encode_rgba: a 4 x 4 PNG");
+    var pics = vec_new();
+    vec_push(pics, img);
+    var icn = 0;
+    var it, ico = selah_encode_ico(pics, &icn);
+    assert(is_ok(it) == 1 && icn == 22 + pn && memeq(ico + 22, png, pn) == 1, "encode_ico: the same PNG in an icon");
+    selah_bytes_free(ico);
     var bn = 0;
     var ct, bmp = selah_convert_format(png, pn, SL_FMT_BMP, &bn);
     assert(is_ok(ct) == 1 && load8(bmp) == 66 && load8(bmp + 1) == 77, "convert_format PNG -> BMP");

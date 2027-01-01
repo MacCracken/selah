@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-01
+
+It writes `.ico` files, and takes the chitra that reads them.
+
+### Added
+
+- **`selah_encode_ico(pics, len_out, detail_out = 0): Result`** (`src/ico_enc.cyr`) writes several RGBA pictures as one
+  `.ico` file, each picture a PNG inside. `pics` is a vec of `*SlImage`.
+  - Ok holds the bytes (`selah_bytes_free`), with their count in `len_out`. The pictures stay the caller's.
+  - They are written in the order given. A side is 1 to 256, and a picture need not be square. Two pictures of the same
+    size are both written, as the format allows.
+  - No pictures, more than 65,535, a picture without pixels or with a side out of range, a file past 4 GiB and a refused
+    allocation are `SL_ERR_ANNOTATION`, each with its reason, such as
+    `failed to encode icon: picture 2 of 4 is 512 x 512, and a side is 1 to 256`. All pictures are checked before the
+    first is encoded. Without memory for the reason, the error is the same and its detail is 0. chitra and ImageMagick
+    read at most 1,024 pictures from one file; selah writes more when asked to.
+  - It is in all three bundles, and no `SL_FMT_*`: capture, annotation and the MCP tools don't offer icons. selah does
+    not read them; chitra does, from its 1.6.0 on.
+  - Files of the sizes 16, 32, 64 and 256, with transparent pixels, were read back pixel for pixel by ImageMagick 7, by
+    chitra 1.6.0, and by the Python code of `scripts/check_ico_example.py`. `tests/ico.tcyr` has chitra read back whole
+    files, each picture by its number. The writer's
+    tests give the same results on x86_64, aarch64 (qemu) and x86_64 PE (wine). No Windows has opened one.
+- **`docs/examples/png_to_ico.cyr`**, a program that makes an icon file of PNG files. AGNOS's site icon is the first one
+  made with it. CI builds and runs it (`scripts/check_ico_example.py`).
+
+### Changed
+
+- **chitra 1.4.2 → 1.6.0.** It reads 16-bit PNGs unrounded and icons, each through calls of its own, and selah calls
+  neither: a capture that is an icon is refused as before, because selah looks at the format itself first.
+
 ## [1.1.0] - 2026-12-24
 
 Cyrius 6.7.24 and the libraries released for it, and a public encoder for raw pixels. Most of what selah had worked

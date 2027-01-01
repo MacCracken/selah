@@ -95,6 +95,10 @@ jobs:
         # passing.
         run: python3 -I -B scripts/check_core_bundle.py .
 
+      - name: Example program writes icons that read back
+        # docs/examples/png_to_ico.cyr, built and run; its icons are walked and their PNGs decoded in Python.
+        run: python3 -I -B scripts/check_ico_example.py .
+
       # `cyrius distlib --check` covers the three bundles: dist/selah.cyr, the core profile's dist/selah-core.cyr and
       # the mcp profile's dist/selah-mcp.cyr. The golden corpus is regenerated locally from rust-old/ (scripts/oracle),
       # so CI has no Rust job.

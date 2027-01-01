@@ -7,7 +7,7 @@ selah needs cyrius 6.7.23 or newer. In your project's `cyrius.cyml`:
 ```toml
 [deps.selah]
 git = "https://github.com/MacCracken/selah.git"
-tag = "1.1.0"
+tag = "1.2.0"
 modules = ["dist/selah.cyr"]
 ```
 
@@ -49,6 +49,19 @@ sys_exit_group(r);
 Every fallible function returns a `Result` with an `SL_ERR_*` code, and its message through the optional last
 argument; `selah_error_display` prints both. If you have pixels and no file (a renderer's frame), `selah_encode_rgba`
 writes them as PNG, JPEG or BMP. The README's example (tested in `tests/selah.tcyr`) adds PII detection.
+
+## An icon
+
+`selah_encode_ico` writes several pictures as one `.ico` file, each a PNG inside: the same picture at each size, and
+every size drawn for itself, because the function scales nothing. It takes a vec of `SlImage`, whose sides are 1 to
+256, and keeps their order. [`../examples/png_to_ico.cyr`](../examples/png_to_ico.cyr) is a whole program around it:
+
+```sh
+cyrius build docs/examples/png_to_ico.cyr build/png_to_ico
+build/png_to_ico favicon.ico icon-16.png icon-32.png icon-64.png icon-256.png
+```
+
+selah does not read icons. chitra does, from its 1.6.0 on.
 
 ## The MCP server
 

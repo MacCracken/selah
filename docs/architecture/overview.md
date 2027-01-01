@@ -19,6 +19,7 @@ bundled in dependency order, since Cyrius is single-pass: a module comes after e
 | `debug_data`, `ai_data` | **generated** from Rust: the characters `{:?}` escapes, and `char::is_alphanumeric` |
 | `ai` | PII detection, the stub OCR, smart crop |
 | `png_enc`, `bmp_enc`, `jpeg_enc`, `codec` | signature sniffing, decoding through chitra with Rust's limits, selah's encoders, `convert_format`, and `selah_encode_rgba` for pixels that are in no file |
+| `ico_enc` | `selah_encode_ico`: several pictures as one `.ico`, a directory in front of PNGs that `png_enc` writes. After `codec` because it takes `SlImage`. New in the port, and no image format of selah's (`SL_FMT_*`) |
 | `fsutil` | bounded reads, atomic private writes, private directories |
 | `raster`, `annotate` | the rasterizer (ranga's `blend_row`), the canvas, layer files, SVG, `render_to_image` |
 | `selah` | the facade: `selah_annotate_image`, `selah_redact_image`, `selah_decode_image_data` |
@@ -61,6 +62,7 @@ it. 53,152 B of each are the tables of ganita, which ranga's bundle includes.
 |---|---|---|
 | Decoded image side | 32,768 px | `SL_MAX_IMAGE_DIMENSION` (`annotate`) |
 | Decoded buffer (native and RGBA copy, from the header) | 512 MiB | `SL_MAX_DECODE_ALLOC` (`annotate`) |
+| Icon: a side; the pictures | 1 to 256 px; 1 to 65,535 (chitra and ImageMagick read at most 1,024) | `selah_encode_ico` (`ico_enc`) |
 | Annotation layer file | 64 MiB | `SL_MAX_LAYER_FILE_BYTES` (`annotate`) |
 | MCP input file | 256 MiB | `SL_MAX_INPUT_FILE_BYTES` (`mcp`) |
 | MCP annotations per call | 10,000 | `SL_MAX_ANNOTATIONS` (`mcp`) |

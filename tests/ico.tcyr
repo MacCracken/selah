@@ -1,0 +1,425 @@
+# ico.tcyr — the .ico writer (src/ico_enc.cyr). Rust selah had none, so there is no oracle here: the file is walked by
+# the format's own definition, and each picture in it is decoded by chitra and compared with the pixels that went in.
+# scripts/check_ico_example.py reads icons back with code that shares nothing with selah.
+
+include "tests/selah_src.cyr"
+include "tests/support.cyr"
+
+# A w × h image of noise (xorshift64), its alpha 0 in the top left corner, a ramp on the diagonal and noise elsewhere,
+# so that colours lie under transparent pixels too.
+fn _t_pic(w, h, seed): *SlImage {
+    var img: *SlImage = SlImage_new(w, h);
+    var x = seed * 2654435761 + 88172645463325252;
+    var i = 0;
+    while (i < w * h) {
+        x = x ^ (x << 13);
+        x = x ^ (x >> 7);
+        x = x ^ (x << 17);
+        store32(img.pixels + i * 4, x & 0xFFFFFFFF);
+        var px = i % w;
+        var py = i / w;
+        if (px < (w + 1) / 2 && py < (h + 1) / 2) { store8(img.pixels + i * 4 + 3, 0); }
+        if (px == py) { store8(img.pixels + i * 4 + 3, px & 255); }
+        i = i + 1;
+    }
+    return img;
+}
+
+# Widths and heights, in pairs.
+var _T_FOUR: i64[8] = { 16, 16, 32, 32, 64, 64, 256, 256 };
+var _T_ORDER: i64[6] = { 256, 256, 16, 16, 48, 48 };
+var _T_TWINS: i64[6] = { 16, 16, 16, 16, 32, 32 };
+var _T_ENDS: i64[12] = { 1, 1, 1, 256, 256, 1, 255, 2, 3, 255, 17, 31 };
+var _T_ODD: i64[6] = { 16, 16, 5, 7, 32, 32 };
+var _T_TWO: i64[4] = { 16, 16, 9, 9 };
+
+# A vec of pictures, `sides` holding n pairs of width and height.
+fn _t_pics(sides, n): i64 {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) {
+        vec_push(v, _t_pic(load64(sides + i * 16), load64(sides + i * 16 + 8), i + 1));
+        i = i + 1;
+    }
+    return v;
+}
+
+fn _t_drop(pics): i64 {
+    var i = 0;
+    while (i < vec_len(pics)) {
+        SlImage_free(vec_get(pics, i));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# The side a directory says with the byte b: 0 is 256.
+#must_use
+fn _t_side(b): i64 {
+    if (b == 0) { return 256; }
+    return b;
+}
+
+# Walks the icon at f[0..n) and compares it with `pics`. 0, or the number of the first thing wrong with it.
+fn _t_walk(f, n, pics): i64 {
+    var count = vec_len(pics);
+    if (n < 6 + count * 16) { return 1; }
+    if (load8(f) != 0 || load8(f + 1) != 0) { return 2; }
+    if (load8(f + 2) != 1 || load8(f + 3) != 0) { return 3; }
+    if (load8(f + 4) + load8(f + 5) * 256 != count) { return 4; }
+    var next = 6 + count * 16;
+    var i = 0;
+    while (i < count) {
+        var img: *SlImage = _sl_as_image(vec_get(pics, i));
+        var e = f + 6 + i * 16;
+        if (_t_side(load8(e)) != img.width || _t_side(load8(e + 1)) != img.height) { return 5; }
+        if (load8(e + 2) != 0 || load8(e + 3) != 0) { return 6; }
+        if (load8(e + 4) != 1 || load8(e + 5) != 0) { return 7; }
+        if (load8(e + 6) != 32 || load8(e + 7) != 0) { return 8; }
+        var size = load8(e + 8) + load8(e + 9) * 256 + load8(e + 10) * 65536 + load8(e + 11) * 16777216;
+        var off = load8(e + 12) + load8(e + 13) * 256 + load8(e + 14) * 65536 + load8(e + 15) * 16777216;
+        # One after another, with nothing between them.
+        if (off != next || off + size > n) { return 9; }
+        next = off + size;
+        if (size < 57 || memeq(f + off, "\x89PNG\r\n\x1a\n", 8) != 1) { return 10; }
+        # The PNG ends where its entry does: an IEND chunk is the last 12 bytes.
+        if (memeq(f + next - 8, "IEND", 4) != 1) { return 11; }
+        var t, v = _sl_decode_image(f + off, size);
+        if (is_ok(t) != 1) { return 12; }
+        var back: *SlImage = _sl_as_image(v);
+        var same = 0;
+        if (back.width == img.width && back.height == img.height) {
+            same = memeq(back.pixels, img.pixels, img.width * img.height * 4);
+        }
+        SlImage_free(back);
+        if (same != 1) { return 13; }
+        i = i + 1;
+    }
+    if (next != n) { return 14; }
+    return 0;
+}
+
+# Reads the whole icon at f[0..n) with chitra's own reader of icons and compares it with `pics`. 0, or what is wrong.
+fn _t_read_back(f, n, pics): i64 {
+    if (chitra_ico_count(f, n) != vec_len(pics)) { return 21; }
+    var i = 0;
+    while (i < vec_len(pics)) {
+        var img: *SlImage = _sl_as_image(vec_get(pics, i));
+        var w = 0;
+        var h = 0;
+        var bpp = 0;
+        if (chitra_ico_entry(f, n, i, &w, &h, &bpp, 0, 0) != 1) { return 22; }
+        if (w != img.width || h != img.height || bpp != 32) { return 23; }
+        var err = 0;
+        var back = chitra_ico_decode_at(0, f, n, i, 256 * 256 * 4, &err);
+        if (back == 0) { return 24; }
+        if (chitra_image_width(back) != w || chitra_image_height(back) != h) { return 25; }
+        if (memeq(chitra_image_pixels(back), img.pixels, w * h * 4) != 1) { return 26; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Encodes n pictures of the given sides and walks the file. 0, or what is wrong; -1 when it is refused.
+fn _t_round(sides, n): i64 {
+    var pics = _t_pics(sides, n);
+    var len = 0;
+    var t, f = selah_encode_ico(pics, &len);
+    var bad = -1;
+    if (is_ok(t) == 1) {
+        bad = _t_walk(f, len, pics);
+        if (bad == 0) { bad = _t_read_back(f, len, pics); }
+        selah_bytes_free(f);
+    }
+    _t_drop(pics);
+    return bad;
+}
+
+fn _t_the_sizes_of_an_icon(): i64 {
+    test_group("four sizes, every field and every pixel");
+    assert_eq(_t_round(&_T_FOUR, 4), 0, "16, 32, 64 and 256");
+    assert_eq(_t_round(&_T_ORDER, 3), 0, "in the order given, not by size");
+    assert_eq(_t_round(&_T_TWINS, 3), 0, "two of the same size are both there, the first one first");
+    assert_eq(_t_round(&_T_ENDS, 6), 0, "sides of 1, 255 and 256, and not square");
+    return 0;
+}
+
+fn _t_one_pixel_byte_by_byte(): i64 {
+    test_group("one pixel: the directory byte by byte, and the PNG of selah_encode_rgba behind it");
+    var img: *SlImage = SlImage_new(1, 1);
+    store32(img.pixels, 0x80FF0000);
+    var pics = vec_new();
+    vec_push(pics, img);
+    var n = 0;
+    var t, f = selah_encode_ico(pics, &n);
+    var pn = 0;
+    var pt, png = selah_encode_rgba(img.pixels, 1, 1, SL_FMT_PNG, 0, &pn);
+    assert(is_ok(t) == 1 && is_ok(pt) == 1 && n == 22 + pn && pn < 256, "its length");
+    if (is_ok(t) == 1) {
+        assert(memeq(f, "\x00\x00\x01\x00\x01\x00\x01\x01\x00\x00\x01\x00\x20\x00", 14) == 1, "up to the depth");
+        assert(load32(f + 14) == pn && load32(f + 18) == 22, "the size and the offset");
+        assert(memeq(f + 22, png, pn) == 1, "the picture");
+        selah_bytes_free(f);
+    }
+    selah_bytes_free(png);
+    SlImage_free(img);
+    return 0;
+}
+
+# A picture over pixels that the caller owns: the record is the caller's too, and selah frees neither.
+fn _t_pixels_of_the_caller(): i64 {
+    test_group("pixels of the caller's own");
+    var px: u8[16];
+    var i = 0;
+    while (i < 16) {
+        px[i] = i * 17;
+        i = i + 1;
+    }
+    var mine: SlImage;
+    mine.width = 2;
+    mine.height = 2;
+    mine.pixels = &px;
+    mine.owner = 0;
+    var pics = vec_new();
+    vec_push(pics, &mine);
+    var n = 0;
+    var t, f = selah_encode_ico(pics, &n);
+    assert(is_ok(t) == 1 && _t_walk(f, n, pics) == 0, "a 2 x 2 picture on the stack");
+    if (is_ok(t) == 1) { selah_bytes_free(f); }
+    return 0;
+}
+
+# The Display of selah_encode_ico's refusal, or an empty Str when it answered.
+fn _t_err(pics): Str {
+    var n = 77;
+    var d = 0;
+    var t, v = selah_encode_ico(pics, &n, &d);
+    if (is_ok(t) == 1) { return str_from(""); }
+    assert(v == SL_ERR_ANNOTATION && n == 0, "the code, and no length");
+    n = 77;
+    var t2, v2 = selah_encode_ico(pics, &n);
+    assert(is_ok(t2) == 0 && v2 == SL_ERR_ANNOTATION && n == 0, "the same without a detail");
+    return selah_error_display(v, d);
+}
+
+# The refusal for three pictures, the second w × h over pixels at px.
+fn _t_second(w, h, px): Str {
+    var good: *SlImage = _t_pic(16, 16, 1);
+    var bad: SlImage;
+    bad.width = w;
+    bad.height = h;
+    bad.pixels = px;
+    bad.owner = 0;
+    var pics = vec_new();
+    vec_push(pics, good);
+    vec_push(pics, &bad);
+    vec_push(pics, good);
+    var s = _t_err(pics);
+    SlImage_free(good);
+    return s;
+}
+
+fn _t_refusals(): i64 {
+    test_group("what is refused, and that it says which picture");
+    var lead = "annotation error: failed to encode icon: ";
+    var px = "\x00\x00\x00\x00";
+    assert(_t_str_is(_t_err(0), "annotation error: failed to encode icon: no pictures") == 1, "no vec");
+    assert(_t_str_is(_t_err(vec_new()), "annotation error: failed to encode icon: no pictures") == 1, "an empty one");
+    var side = "picture 2 of 3 is 0 x 16, and a side is 1 to 256";
+    assert(_t_str_has(_t_second(0, 16, px), side) == 1 && _t_str_has(_t_second(0, 16, px), lead) == 1, "no width");
+    assert(_t_str_has(_t_second(16, 0, px), "picture 2 of 3 is 16 x 0, and") == 1, "no height");
+    assert(_t_str_has(_t_second(257, 256, px), "picture 2 of 3 is 257 x 256, and") == 1, "too wide");
+    assert(_t_str_has(_t_second(256, 257, px), "picture 2 of 3 is 256 x 257, and") == 1, "too high");
+    assert(_t_str_has(_t_second(-1, 1, px), "picture 2 of 3 is -1 x 1, and") == 1, "a width below 0");
+    assert(_t_str_has(_t_second(1, 4294967297, px), "picture 2 of 3 is 1 x 4294967297, and") == 1, "1 past 2^32");
+    assert(_t_str_has(_t_second(1, 1, 0), "picture 2 of 3 has no pixels") == 1, "no pixels");
+    var none = vec_new();
+    vec_push(none, 0);
+    assert(_t_str_has(_t_err(none), "picture 1 of 1 has no pixels") == 1, "no picture where one should be");
+    # Every picture is checked before the first is encoded: with no memory at all, the last one's size is the answer.
+    var last: SlImage;
+    last.width = 300;
+    last.height = 300;
+    last.pixels = px;
+    last.owner = 0;
+    var one: *SlImage = _t_pic(1, 1, 1);
+    var pics = vec_new();
+    vec_push(pics, one);
+    vec_push(pics, &last);
+    fl_fail_after(0);
+    var s = _t_err(pics);
+    fl_fail_after(-1);
+    assert(_t_str_has(s, "picture 2 of 2 is 300 x 300") == 1, "checked first, encoded after");
+    SlImage_free(one);
+    # It is no image format of selah's: a screenshot is no icon.
+    var ft, fv = selah_image_format_parse("ico", 3);
+    assert(is_ok(ft) == 0 && fv == SL_ERR_UNSUPPORTED_FORMAT, "and ico is no format name");
+    return 0;
+}
+
+# The count has two bytes. All 65,535 pictures are one, so only the ends of the file are looked at.
+fn _t_the_most_pictures(): i64 {
+    test_group("65,535 pictures, and one more");
+    var one: *SlImage = _t_pic(1, 1, 1);
+    var pics = vec_new();
+    var i = 0;
+    while (i < 65535) {
+        vec_push(pics, one);
+        i = i + 1;
+    }
+    var n = 0;
+    var t, f = selah_encode_ico(pics, &n);
+    assert(is_ok(t) == 1, "encoded");
+    if (is_ok(t) == 1) {
+        var last = f + 6 + 65534 * 16;
+        assert(load16(f + 4) == 65535 && load32(f + 18) == 1048566, "the count, and the first one's place");
+        var size = load32(last + 8);
+        assert(size > 57 && load32(last + 12) + size == n, "the last one ends with the file");
+        assert(memeq(f + n - size, f + 1048566, size) == 1, "and is the first one again");
+        selah_bytes_free(f);
+    }
+    vec_push(pics, one);
+    assert(_t_str_has(_t_err(pics), "at most 65535 pictures") == 1, "65,536 are refused");
+    SlImage_free(one);
+    return 0;
+}
+
+# Has the freelist refuse its allocation number k, counted from 0, and serve those after it. fl_fail_after(k) refuses
+# the later ones too, so a refusal that nobody looked at is hidden by the next. The count is moved up to where the one
+# refusal is followed by a wrap below 0. ⚠ `_fl_fail_n` is private to lib/freelist.cyr: renamed there, this does not
+# compile.
+fn _t_refuse_one(k): i64 {
+    fl_fail_after(9223372036854775806);
+    _fl_fail_n = 9223372036854775806 - k;
+    return 0;
+}
+
+# Refuses the freelist allocations of one call after another, the first, the second and so on, until a call is served:
+# that one alone (`only` is 1), or with all that come after it. The poisoned freelist counts what is left behind and
+# sees a byte written past a block's end.
+fn _t_no_memory_from(pics, only): i64 {
+    fl_poison_enable();
+    var live = fl_live_count();
+    var kept = 0;
+    var wrong = 0;
+    var refused = 0;
+    var served = 0;
+    while (served == 0 && refused < 100) {
+        var n = 77;
+        var d = 0;
+        if (only == 1) { _t_refuse_one(refused); } else { fl_fail_after(refused); }
+        var t, f = selah_encode_ico(pics, &n, &d);
+        fl_fail_after(-1);
+        if (is_ok(t) == 1) {
+            served = 1;
+            if (_t_walk(f, n, pics) != 0) { wrong = wrong + 1; }
+            selah_bytes_free(f);
+        } else {
+            refused = refused + 1;
+            if (f != SL_ERR_ANNOTATION || n != 0 || _t_str_has(d, "encode icon: out of memory") == 0) {
+                wrong = wrong + 1;
+            }
+        }
+        if (fl_live_count() != live) { kept = kept + 1; }
+        live = fl_live_count();
+    }
+    fl_poison_disable();
+    # The list, four allocations of each picture's PNG, and the file.
+    assert(served == 1 && refused == 14, "14 allocations, each refused once");
+    assert_eq(wrong, 0, "every answer says so");
+    assert_eq(kept, 0, "no block is left behind");
+    assert_eq(fl_poison_violations(), 0, "none is written past its end");
+    return 0;
+}
+
+fn _t_no_memory(): i64 {
+    test_group("no memory: an error, and nothing left behind");
+    var pics = _t_pics(&_T_ODD, 3);
+    _t_no_memory_from(pics, 0);
+    _t_no_memory_from(pics, 1);
+    _t_drop(pics);
+    return 0;
+}
+
+# The refusal's text is on the heap, not on the freelist. Without memory for it the refusal is the same, and its detail
+# is 0: each allocation of the text is refused alone, until all are served.
+fn _t_no_memory_for_the_text(): i64 {
+    test_group("no memory for the text of a refusal");
+    var bad: SlImage;
+    bad.width = 4294967297;
+    bad.height = 300;
+    bad.pixels = &bad;
+    bad.owner = 0;
+    var pics = vec_new();
+    vec_push(pics, &bad);
+    var refused = 0;
+    var wrong = 0;
+    var served = 0;
+    while (served == 0 && refused < 100) {
+        var n = 77;
+        var d = 77;
+        var a = _t_refusing(refused);
+        assert(alloc_push(a) == 0, "the heap is the refusing allocator");
+        var t, v = selah_encode_ico(pics, &n, &d);
+        alloc_pop();
+        if (is_ok(t) == 1 || v != SL_ERR_ANNOTATION || n != 0) { wrong = wrong + 1; }
+        if (_t_refused(a) == 1) {
+            refused = refused + 1;
+            if (d != 0) { wrong = wrong + 1; }
+        } else {
+            served = 1;
+            if (_t_str_has(d, "picture 1 of 1 is 4294967297 x 300, and a side is 1 to 256") == 0) { wrong = wrong + 1; }
+        }
+    }
+    # The builder, its one growth past 64 bytes, and the Str with its text.
+    assert(served == 1 && refused == 4, "4 allocations, each refused once");
+    assert_eq(wrong, 0, "the code and no length every time, the text only when it is whole");
+    return 0;
+}
+
+# An offset has four bytes. Files that long are not made here: the limit is the function's argument.
+fn _t_the_longest_file(): i64 {
+    test_group("the longest file");
+    var pics = _t_pics(&_T_TWO, 2);
+    var n = 0;
+    var t, f = selah_encode_ico(pics, &n);
+    selah_bytes_free(f);
+    fl_poison_enable();
+    var live = fl_live_count();
+    var m = 77;
+    var d = 0;
+    var ot, o = _sl_ico_encode(pics, n, &m, &d);
+    assert(is_ok(t) == 1 && is_ok(ot) == 1 && m == n, "as long as the limit");
+    selah_bytes_free(o);
+    var k = 1;
+    while (k < n) {
+        m = 0;
+        d = 0;
+        var bt, b = _sl_ico_encode(pics, n - k, &m, &d);
+        assert(is_ok(bt) == 0 && b == SL_ERR_ANNOTATION && m == 0 && _t_str_has(d, "pass 4 GiB") == 1, "and past it");
+        k = k * 8;
+    }
+    assert_eq(fl_live_count(), live, "nothing left behind");
+    fl_poison_disable();
+    assert_eq(_SL_ICO_MAX_FILE, 4294967295, "the format's own limit");
+    _t_drop(pics);
+    return 0;
+}
+
+# Runs the suite; the exit code is the failure count, clamped.
+fn main(): i64 {
+    alloc_init();
+    _t_the_sizes_of_an_icon();
+    _t_one_pixel_byte_by_byte();
+    _t_pixels_of_the_caller();
+    _t_refusals();
+    _t_the_most_pictures();
+    _t_no_memory();
+    _t_no_memory_for_the_text();
+    _t_the_longest_file();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

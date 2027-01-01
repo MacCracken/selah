@@ -1,5 +1,5 @@
 commit	8a674a1ea5ec2159c7567943b956133442738895	bote	https://github.com/MacCracken/bote.git	3.9.0
-commit	a74dbdf78048ddc53f75337f67fde7157a0b15d5	chitra	https://github.com/MacCracken/chitra.git	1.4.2
+commit	49359b5e3ec3c68be3e2a5638014c3a7674288e4	chitra	https://github.com/MacCracken/chitra.git	1.6.0
 commit	6620ea417561ce8c36d024fa9f85376d6ecd53fe	libro	https://github.com/MacCracken/libro	2.15.0
 commit	3102ac2e8a09fcfe843b3e3e7b72c29dd2cfabd4	majra	https://github.com/MacCracken/majra	2.13.1
 commit	8b02436de0d5ff709fab61eddef02f8bec6bd15d	patra	https://github.com/MacCracken/patra.git	1.17.3
@@ -24,7 +24,7 @@ a595ce019c0003a95c271574ec3332d6992ed838b86115eb159777e952627723  lib/async_win.
 61c67b1412ccde920c02ecc3112c0dd27ce1b749201b2e7f6e0a03c23b1b7446  lib/bench.cyr
 6542175c8fd29c1d364ee53fb293fa00a1e4edd5c62de97c89753ae2ae43ebb6  lib/bote.cyr
 b99081e633d572569ee63c6a915fe4aa39b3ac4ff5665c08cc4c9416ed2f6928  lib/boxed.cyr
-715e1039f5327c307ac263b360b94f022d19032bbc28c1c3b4e064d86bb4a304  lib/chitra.cyr
+6db17dd02788a8c246bd8e3bf49886cc1ddb427320bc8b27e9e0054afe7567fa  lib/chitra.cyr
 ca93499db0defde616415b0d954a7b3e61bf90fa354f1388fd18836712c06e76  lib/chrono.cyr
 60f616c687f93b0430f91efdc59c5dc5af56f76de4d0ebddda9bf40690983894  lib/cpuid.cyr
 096eabc580c807f3e378fbe56058780a28cdf95b9c70b44672bca0a71cf969f6  lib/ct.cyr

@@ -36,7 +36,7 @@ stdlib = [
 # Pinned by git + tag only: a `path =` override would bypass the commit pin in cyrius.lock.
 [deps.chitra]
 git = "https://github.com/MacCracken/chitra.git"
-tag = "1.4.2"
+tag = "1.6.0"
 modules = ["dist/chitra.cyr"]
 
 [deps.ranga]
@@ -81,6 +81,7 @@ modules = [
     "src/bmp_enc.cyr",
     "src/jpeg_enc.cyr",
     "src/codec.cyr",
+    "src/ico_enc.cyr",
     "src/fsutil.cyr",
     "src/raster.cyr",
     "src/annotate.cyr",
@@ -115,6 +116,7 @@ modules = [
     "src/bmp_enc.cyr",
     "src/jpeg_enc.cyr",
     "src/codec.cyr",
+    "src/ico_enc.cyr",
     "src/fsutil.cyr",
     "src/raster.cyr",
     "src/annotate.cyr",
@@ -145,6 +147,7 @@ modules = [
     "src/bmp_enc.cyr",
     "src/jpeg_enc.cyr",
     "src/codec.cyr",
+    "src/ico_enc.cyr",
     "src/fsutil.cyr",
     "src/raster.cyr",
     "src/annotate.cyr",

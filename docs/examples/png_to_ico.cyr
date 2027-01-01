@@ -1,0 +1,82 @@
+# png_to_ico.cyr — one icon file out of several pictures, with selah_encode_ico: the same picture at the sizes the icon
+# is to have, each drawn for its size and already in a file. AGNOS's site icon is made with it.
+#
+#   cyrius build docs/examples/png_to_ico.cyr build/png_to_ico
+#   build/png_to_ico OUT.ico PICTURE.png [PICTURE.png ...]
+#
+# The pictures go into the icon in the order given. A JPEG or a BMP is taken too. scripts/check_ico_example.py builds
+# this program, runs it and reads its icons back.
+
+# selah as a consumer without the network clients has it. In another repository `[deps.selah]` brings the bundle.
+include "dist/selah-core.cyr"
+include "lib/args.cyr"
+
+# The largest picture file read, and the largest picture decoded, in bytes. They hold far more than an icon takes, so
+# that a picture too large for one is refused by selah, with its size.
+const MAX_FILE = 67108864;
+const MAX_PIXELS = 268435456;
+
+# Writes "png_to_ico: <what><path>: <why>" to stderr, without what is left out. Returns the exit code of a failure.
+fn complain(what, path = "", why = ""): i64 {
+    eprint("png_to_ico: ", 12);
+    eprint(what, strlen(what));
+    eprint(path, strlen(path));
+    if (load8(why) != 0) { eprint(": ", 2); }
+    eprint(why, strlen(why));
+    eprint("\n", 1);
+    return 1;
+}
+
+# The picture in the file at `path`, decoded by chitra, or 0 when there is none (said on stderr). Free it with
+# SlImage_free.
+fn read_picture(path): *SlImage {
+    var n = 0;
+    var src = file_read_whole_max(path, MAX_FILE, &n);
+    if (src == 0) {
+        complain("cannot read ", path);
+        return 0;
+    }
+    var err = 0;
+    var ci = chitra_image_decode_budget(src, n, MAX_PIXELS, &err);
+    if (ci == 0) {
+        complain("cannot decode ", path, chitra_err_name(chitra_err_code(err)));
+        return 0;
+    }
+    var w = chitra_image_width(ci);
+    var h = chitra_image_height(ci);
+    var img: *SlImage = SlImage_new(w, h);
+    if (img == 0) {
+        complain("out of memory for ", path);
+    } else {
+        memcpy(img.pixels, chitra_image_pixels(ci), w * h * 4);
+    }
+    chitra_image_free(ci);
+    return img;
+}
+
+# Reads the pictures, writes the icon; the exit code is 0 when the whole file is written.
+fn main(): i64 {
+    alloc_init();
+    args_init();
+    if (argc() < 3) { return complain("usage: png_to_ico OUT.ico PICTURE.png [PICTURE.png ...]"); }
+    var pics = vec_new();
+    var i = 2;
+    while (i < argc()) {
+        var img: *SlImage = read_picture(argv(i));
+        if (img == 0) { return 1; }
+        vec_push(pics, img);
+        i = i + 1;
+    }
+    var n = 0;
+    var detail = 0;
+    var t, ico = selah_encode_ico(pics, &n, &detail);
+    if (is_err_result(t) == 1) { return complain(str_cstr(selah_error_display(ico, detail))); }
+    for img in pics { SlImage_free(img); }
+    var written = file_write_all(argv(1), ico, n);
+    selah_bytes_free(ico);
+    if (written != n) { return complain("cannot write ", argv(1)); }
+    return 0;
+}
+
+var exit_code = main();
+sys_exit_group(exit_code);
